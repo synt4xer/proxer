@@ -144,6 +144,14 @@ func IsSensitivePath(relPath string) bool {
 // IsIndexableFileName reports whether a file's base name or extension is
 // eligible for indexing, without requiring an fs.FileInfo stat call.
 func IsIndexableFileName(baseName string, indexSensitive bool) (bool, SkipReason) {
+	return IsIndexableFileNameWithRules(baseName, indexSensitive, nil, nil)
+}
+
+// IsIndexableFileNameWithRules is like IsIndexableFileName but also consults
+// project-level custom extensions and exact names from .proxer.json.
+// Sensitive-file filtering always runs first so custom rules cannot leak
+// credentials unless indexSensitive is true.
+func IsIndexableFileNameWithRules(baseName string, indexSensitive bool, customExts, customNames map[string]config.FileKind) (bool, SkipReason) {
 	if _, ok := safeEnvTemplates[baseName]; ok {
 		return true, SkipNone
 	}
@@ -153,6 +161,9 @@ func IsIndexableFileName(baseName string, indexSensitive bool) (bool, SkipReason
 		return false, SkipSensitive
 	}
 
+	if _, ok := customNames[baseName]; ok {
+		return true, SkipNone
+	}
 	if _, ok := config.AllowedExactNames[baseName]; ok {
 		return true, SkipNone
 	}
@@ -162,6 +173,9 @@ func IsIndexableFileName(baseName string, indexSensitive bool) (bool, SkipReason
 
 	ext := strings.ToLower(filepath.Ext(baseName))
 	if ext != "" {
+		if _, ok := customExts[ext]; ok {
+			return true, SkipNone
+		}
 		if _, ok := config.AllowedExtensions[ext]; ok {
 			return true, SkipNone
 		}
@@ -171,9 +185,13 @@ func IsIndexableFileName(baseName string, indexSensitive bool) (bool, SkipReason
 }
 
 func IsIndexableFile(info fs.FileInfo, indexSensitive bool) (bool, SkipReason) {
+	return IsIndexableFileWithRules(info, indexSensitive, nil, nil)
+}
+
+func IsIndexableFileWithRules(info fs.FileInfo, indexSensitive bool, customExts, customNames map[string]config.FileKind) (bool, SkipReason) {
 	if info.Size() > config.MaxFileSize {
 		return false, SkipSize
 	}
 
-	return IsIndexableFileName(info.Name(), indexSensitive)
+	return IsIndexableFileNameWithRules(info.Name(), indexSensitive, customExts, customNames)
 }

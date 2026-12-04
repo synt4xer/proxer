@@ -145,5 +145,5 @@ func TestDocsExtensionsRoundTrip(t *testing.T) {
 		assert.Equal(t, kindDocs, classifyPath(sample), "doc extension %s must classify as kindDocs", ext)
 		assert.Contains(t, docsPathMatch, "filepath:"+strings.TrimPrefix(ext, "."), "docsPathMatch must include %s", ext)
 	}
-	assert.Equal(t, 4, docCount, "expected .md, .mdx, .txt, .rst in KindDocs")
+	assert.Equal(t, 7, docCount, "expected .md, .mdx, .txt, .rst, .adoc, .org, .tex in KindDocs")
 }

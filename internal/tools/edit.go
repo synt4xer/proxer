@@ -27,11 +27,13 @@ var reindexFileContent = indexer.ReindexFileContentWithOptions
 const editLockTimeout = 10 * time.Second
 
 type EditOptions struct {
-	IgnoredDirs    []string
-	IndexSensitive bool
-	OldContent     string
-	Occurrence     int
-	HasRange       bool
+	IgnoredDirs      []string
+	IndexSensitive   bool
+	CustomExtensions map[string]config.FileKind
+	CustomExactNames map[string]config.FileKind
+	OldContent       string
+	Occurrence       int
+	HasRange         bool
 }
 
 // PerformEdit replaces a line range in a file and reindexes it. The path is
@@ -123,8 +125,10 @@ func PerformEditWithOptions(ctx context.Context, db *sqlx.DB, root, path string,
 	newHash := indexer.ContentHash(finalBytes)
 	err = database.WithRetry(database.DefaultRetryConfig, func() error {
 		return reindexFileContent(db, root, resolved, finalBytes, indexer.IndexOptions{
-			IgnoredDirs:    opts.IgnoredDirs,
-			IndexSensitive: opts.IndexSensitive,
+			IgnoredDirs:      opts.IgnoredDirs,
+			IndexSensitive:   opts.IndexSensitive,
+			CustomExtensions: opts.CustomExtensions,
+			CustomExactNames: opts.CustomExactNames,
 		})
 	})
 	if err != nil {

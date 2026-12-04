@@ -14,10 +14,12 @@ import (
 )
 
 type IndexOptions struct {
-	Ctx            context.Context
-	IgnoredDirs    []string
-	IndexSensitive bool
-	BusyTimeoutMS  int
+	Ctx              context.Context
+	IgnoredDirs      []string
+	IndexSensitive   bool
+	CustomExtensions map[string]config.FileKind
+	CustomExactNames map[string]config.FileKind
+	BusyTimeoutMS    int
 }
 
 // Chunking is the window this build chunks with. It is handed to database.Open
@@ -137,7 +139,7 @@ func reindexFile(tx *sqlx.Tx, writer *database.Writer, rootPath, rel, path strin
 		}
 		return fmt.Errorf("failed to stat %s: %w", rel, err)
 	}
-	if ok, _ := filesystem.IsIndexableFile(info, opts.IndexSensitive); !ok {
+	if ok, _ := filesystem.IsIndexableFileWithRules(info, opts.IndexSensitive, opts.CustomExtensions, opts.CustomExactNames); !ok {
 		// The file grew past the size limit, is sensitive, or lost an indexable
 		// extension: it must no longer be reachable through search.
 		return database.Remove(tx, rel)

@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"unicode"
 )
 
 // Version is the build version; GoReleaser overrides it via -ldflags -X on release builds.
@@ -129,9 +130,43 @@ func RefreshDisabled() bool {
 
 const ConfigFile = ".proxer.json"
 
+const (
+	ToolsEnvVar          = "PROXER_TOOLS"
+	ToolProfileRetrieval = "retrieval"
+	ToolProfileFull      = "full"
+)
+
+// ResolveToolProfile resolves the --tools flag or PROXER_TOOLS environment
+// variable into a validated MCP tool profile (default: "retrieval").
+func ResolveToolProfile(explicit string) (string, error) {
+	candidate := explicit
+	if candidate == "" {
+		candidate = os.Getenv(ToolsEnvVar)
+	}
+	candidate = strings.ToLower(strings.TrimSpace(candidate))
+	if candidate == "" {
+		return ToolProfileRetrieval, nil
+	}
+	switch candidate {
+	case ToolProfileRetrieval, ToolProfileFull:
+		return candidate, nil
+	default:
+		return "", fmt.Errorf("invalid tool profile %q: expected %s or %s", candidate, ToolProfileRetrieval, ToolProfileFull)
+	}
+}
+
 type ProjectConfig struct {
-	IgnoredDirs    []string `json:"ignored_dirs"`
-	IndexSensitive bool     `json:"index_sensitive"`
+	IgnoredDirs    []string            `json:"ignored_dirs"`
+	IndexSensitive bool                `json:"index_sensitive"`
+	Extensions     map[string]FileKind `json:"extensions"`
+	ExactNames     map[string]FileKind `json:"exact_names"`
+}
+
+type rawProjectConfig struct {
+	IgnoredDirs    []string          `json:"ignored_dirs"`
+	IndexSensitive bool              `json:"index_sensitive"`
+	Extensions     map[string]string `json:"extensions"`
+	ExactNames     map[string]string `json:"exact_names"`
 }
 
 // LoadProjectConfig reads ConfigFile from root and merges its ignored_dirs into
@@ -154,7 +189,7 @@ func LoadProjectConfig(root string) (ProjectConfig, error) {
 		return result, nil
 	}
 
-	var cfg ProjectConfig
+	var cfg rawProjectConfig
 	if err := json.Unmarshal(data, &cfg, json.RejectUnknownMembers(true)); err != nil {
 		return ProjectConfig{}, fmt.Errorf("invalid %s: %w", ConfigFile, err)
 	}
@@ -168,6 +203,34 @@ func LoadProjectConfig(root string) (ProjectConfig, error) {
 		}
 	}
 	result.IndexSensitive = cfg.IndexSensitive
+
+	if len(cfg.Extensions) > 0 {
+		result.Extensions = make(map[string]FileKind, len(cfg.Extensions))
+		for ext, kindStr := range cfg.Extensions {
+			if err := validateCustomExtension(ext); err != nil {
+				return ProjectConfig{}, fmt.Errorf("invalid %s: %w", ConfigFile, err)
+			}
+			kind, err := parseCustomFileKind("extensions", ext, kindStr)
+			if err != nil {
+				return ProjectConfig{}, fmt.Errorf("invalid %s: %w", ConfigFile, err)
+			}
+			result.Extensions[strings.ToLower(ext)] = kind
+		}
+	}
+
+	if len(cfg.ExactNames) > 0 {
+		result.ExactNames = make(map[string]FileKind, len(cfg.ExactNames))
+		for name, kindStr := range cfg.ExactNames {
+			if err := validateCustomExactName(name); err != nil {
+				return ProjectConfig{}, fmt.Errorf("invalid %s: %w", ConfigFile, err)
+			}
+			kind, err := parseCustomFileKind("exact_names", name, kindStr)
+			if err != nil {
+				return ProjectConfig{}, fmt.Errorf("invalid %s: %w", ConfigFile, err)
+			}
+			result.ExactNames[name] = kind
+		}
+	}
 
 	return result, nil
 }
@@ -197,106 +260,33 @@ func validateIgnoredDir(dir string) error {
 	return nil
 }
 
-// FileKind classifies an indexable file in the authoritative extension and
-// exact-name registries shared by the filesystem scanner and search ranking.
-type FileKind int
-
-const (
-	KindCode FileKind = iota
-	KindDocs
-)
-
-// AllowedExtensions is the single authoritative mapping from lowercase file
-// extension to FileKind. Both filesystem indexing and tools kind classification
-// read from this map so they cannot drift.
-var AllowedExtensions = map[string]FileKind{
-	// Code & config
-	".go":      KindCode,
-	".rb":      KindCode,
-	".py":      KindCode,
-	".pyi":     KindCode,
-	".ipynb":   KindCode,
-	".php":     KindCode,
-	".rs":      KindCode,
-	".java":    KindCode,
-	".kt":      KindCode,
-	".kts":     KindCode,
-	".scala":   KindCode,
-	".clj":     KindCode,
-	".c":       KindCode,
-	".cc":      KindCode,
-	".cpp":     KindCode,
-	".h":       KindCode,
-	".hh":      KindCode,
-	".hpp":     KindCode,
-	".m":       KindCode,
-	".mm":      KindCode,
-	".cs":      KindCode,
-	".fs":      KindCode,
-	".swift":   KindCode,
-	".dart":    KindCode,
-	".lua":     KindCode,
-	".ex":      KindCode,
-	".exs":     KindCode,
-	".erl":     KindCode,
-	".zig":     KindCode,
-	".js":      KindCode,
-	".jsx":     KindCode,
-	".mjs":     KindCode,
-	".cjs":     KindCode,
-	".ts":      KindCode,
-	".tsx":     KindCode,
-	".mts":     KindCode,
-	".cts":     KindCode,
-	".vue":     KindCode,
-	".svelte":  KindCode,
-	".astro":   KindCode,
-	".html":    KindCode,
-	".css":     KindCode,
-	".scss":    KindCode,
-	".sass":    KindCode,
-	".less":    KindCode,
-	".xml":     KindCode,
-	".json":    KindCode,
-	".yaml":    KindCode,
-	".yml":     KindCode,
-	".toml":    KindCode,
-	".ini":     KindCode,
-	".sql":     KindCode,
-	".sh":      KindCode,
-	".bash":    KindCode,
-	".proto":   KindCode,
-	".graphql": KindCode,
-	".gql":     KindCode,
-	".gradle":  KindCode,
-	".tf":      KindCode,
-	".tfvars":  KindCode,
-	".hcl":     KindCode,
-
-	// Docs
-	".md":  KindDocs,
-	".mdx": KindDocs,
-	".txt": KindDocs,
-	".rst": KindDocs,
+func validateCustomExtension(ext string) error {
+	if !strings.HasPrefix(ext, ".") || len(ext) < 2 {
+		return fmt.Errorf("extensions entry %q must start with '.' and be non-empty", ext)
+	}
+	if strings.ContainsAny(ext, `/\`) {
+		return fmt.Errorf("extensions entry %q must not contain path separators", ext)
+	}
+	if strings.IndexFunc(ext, unicode.IsSpace) >= 0 {
+		return fmt.Errorf("extensions entry %q must not contain whitespace", ext)
+	}
+	return nil
 }
 
-// AllowedExactNames is the single authoritative mapping from exact base
-// filename to FileKind. Safe .env templates live here because filepath.Ext
-// returns ".example"/".sample"/".template", which are not in AllowedExtensions.
-var AllowedExactNames = map[string]FileKind{
-	"Dockerfile":          KindCode,
-	"Makefile":            KindCode,
-	"Gemfile":             KindCode,
-	"Rakefile":            KindCode,
-	"Podfile":             KindCode,
-	"Jenkinsfile":         KindCode,
-	"BUILD":               KindCode,
-	"WORKSPACE":           KindCode,
-	"docker-compose.yml":  KindCode,
-	"docker-compose.yaml": KindCode,
-	"package.json":        KindCode,
-	"go.mod":              KindCode,
-	".env.example":        KindCode,
-	".env.sample":         KindCode,
-	".env.template":       KindCode,
+func validateCustomExactName(name string) error {
+	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\`) {
+		return fmt.Errorf("exact_names entry %q must be a bare filename without path separators", name)
+	}
+	return nil
+}
+
+func parseCustomFileKind(field, key, val string) (FileKind, error) {
+	switch strings.ToLower(strings.TrimSpace(val)) {
+	case "code":
+		return KindCode, nil
+	case "docs":
+		return KindDocs, nil
+	default:
+		return KindCode, fmt.Errorf("%s[%q] has invalid kind %q: expected \"code\" or \"docs\"", field, key, val)
+	}
 }
