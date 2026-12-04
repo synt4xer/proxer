@@ -16,14 +16,20 @@ import (
 )
 
 func newMCPCommand(state *cliState) *cobra.Command {
-	return &cobra.Command{
+	var toolsProfile string
+	cmd := &cobra.Command{
 		Use:   "mcp",
-		Short: "Serve index, search, read, edit, and status over the MCP stdio transport",
+		Short: "Serve index, search, read, status (and optional edit) over the MCP stdio transport",
 		Args:  cobra.NoArgs,
 		Annotations: map[string]string{
 			manageDBAnnotation: "true",
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
+			profile, err := config.ResolveToolProfile(toolsProfile)
+			if err != nil {
+				return err
+			}
+
 			dbPath := state.dbPath
 			if dbPath == "" {
 				dbPath = filepath.Join(state.root, config.DBFile)
@@ -51,13 +57,18 @@ func newMCPCommand(state *cliState) *cobra.Command {
 			defer stop()
 
 			return mcpserver.NewWithOptions(serverDB, state.root, mcpserver.Options{
-				IgnoredDirs:    state.cfg.IgnoredDirs,
-				IndexSensitive: state.cfg.IndexSensitive,
-				DBPath:         dbPath,
-				ReadOnly:       readOnly,
-				InstallMode:    state.installMode,
-				SkillDir:       state.skillDir,
+				IgnoredDirs:      state.cfg.IgnoredDirs,
+				IndexSensitive:   state.cfg.IndexSensitive,
+				CustomExtensions: state.cfg.Extensions,
+				CustomExactNames: state.cfg.ExactNames,
+				DBPath:           dbPath,
+				ReadOnly:         readOnly,
+				InstallMode:      state.installMode,
+				SkillDir:         state.skillDir,
+				ToolProfile:      profile,
 			}).Run(ctx, &mcp.StdioTransport{})
 		},
 	}
+	cmd.Flags().StringVar(&toolsProfile, "tools", "", "MCP tool profile: retrieval (default) or full (includes edit) (also $"+config.ToolsEnvVar+")")
+	return cmd
 }

@@ -26,10 +26,23 @@ func ProcessData() string {
 
 func newTestSession(t *testing.T) (*mcp.ClientSession, string) {
 	t.Helper()
-	return newTestSessionWithIgnores(t, config.DefaultIgnoredDirs)
+	return newTestSessionWithOptions(t, Options{IgnoredDirs: config.DefaultIgnoredDirs})
+}
+
+func newTestSessionWithProfile(t *testing.T, profile string) (*mcp.ClientSession, string) {
+	t.Helper()
+	return newTestSessionWithOptions(t, Options{
+		IgnoredDirs: config.DefaultIgnoredDirs,
+		ToolProfile: profile,
+	})
 }
 
 func newTestSessionWithIgnores(t *testing.T, ignoredDirs []string) (*mcp.ClientSession, string) {
+	t.Helper()
+	return newTestSessionWithOptions(t, Options{IgnoredDirs: ignoredDirs})
+}
+
+func newTestSessionWithOptions(t *testing.T, opts Options) (*mcp.ClientSession, string) {
 	t.Helper()
 
 	root := t.TempDir()
@@ -42,7 +55,7 @@ func newTestSessionWithIgnores(t *testing.T, ignoredDirs []string) (*mcp.ClientS
 	ctx := context.Background()
 	serverTransport, clientTransport := mcp.NewInMemoryTransports()
 
-	serverSession, err := New(db, root, ignoredDirs).mcp.Connect(ctx, serverTransport, nil)
+	serverSession, err := NewWithOptions(db, root, opts).mcp.Connect(ctx, serverTransport, nil)
 	require.NoError(t, err)
 	t.Cleanup(func() { serverSession.Close() })
 
@@ -71,8 +84,39 @@ func resultText(t *testing.T, res *mcp.CallToolResult) string {
 	return text.Text
 }
 
-func TestServerExposesFiveToolsAndMetadata(t *testing.T) {
+func TestServerDefaultRetrievalProfileAndPayloadBudget(t *testing.T) {
 	cs, _ := newTestSession(t)
+
+	initRes := cs.InitializeResult()
+	require.NotNil(t, initRes)
+	for _, toolName := range []string{"index", "search", "read", "status"} {
+		assert.Contains(t, initRes.Instructions, toolName)
+	}
+	assert.Contains(t, initRes.Instructions, "four retrieval tools")
+	assert.NotContains(t, initRes.Instructions, "edit")
+
+	list, err := cs.ListTools(context.Background(), nil)
+	require.NoError(t, err)
+
+	byName := make(map[string]*mcp.Tool, len(list.Tools))
+	names := make([]string, 0, len(list.Tools))
+	for _, tool := range list.Tools {
+		names = append(names, tool.Name)
+		byName[tool.Name] = tool
+	}
+	assert.ElementsMatch(t, []string{"index", "search", "read", "status"}, names)
+	assert.NotContains(t, byName, "edit", "default retrieval profile must omit edit")
+	assert.Contains(t, byName["search"].Description, "hashes")
+	assert.Contains(t, byName["read"].Description, "64 KB")
+	assert.Contains(t, byName["status"].Description, "metadata")
+
+	encoded, err := json.Marshal(list.Tools)
+	require.NoError(t, err)
+	assert.Less(t, len(encoded), 6500, "tightened retrieval tools/list payload should stay compact")
+}
+
+func TestServerFullProfileExposesEditAndMetadata(t *testing.T) {
+	cs, _ := newTestSessionWithProfile(t, config.ToolProfileFull)
 
 	initRes := cs.InitializeResult()
 	require.NotNil(t, initRes)
@@ -91,20 +135,16 @@ func TestServerExposesFiveToolsAndMetadata(t *testing.T) {
 		byName[tool.Name] = tool
 	}
 	assert.ElementsMatch(t, []string{"index", "search", "read", "edit", "status"}, names)
-
-	assert.Contains(t, byName["search"].Description, "stale=true")
-	assert.Contains(t, byName["search"].Description, "hash")
-	assert.Contains(t, byName["read"].Description, "64 KB")
-	assert.Contains(t, byName["read"].Description, "numbered=true")
-	assert.Contains(t, byName["read"].Description, "next_start")
 	assert.Contains(t, byName["edit"].Description, "old_content")
-	assert.Contains(t, byName["edit"].Description, "occurrence")
-	assert.Contains(t, byName["edit"].Description, "reindex_failed")
-	assert.Contains(t, byName["status"].Description, "metadata")
+	assert.Contains(t, byName["edit"].Description, "SHA-256")
+
+	encoded, err := json.Marshal(list.Tools)
+	require.NoError(t, err)
+	assert.Less(t, len(encoded), 8000, "tightened full tools/list payload should stay compact")
 }
 
 func TestServerWorkflow(t *testing.T) {
-	cs, root := newTestSession(t)
+	cs, root := newTestSessionWithProfile(t, config.ToolProfileFull)
 
 	indexRes := callTool(t, cs, "index", map[string]any{})
 	require.False(t, indexRes.IsError)
@@ -157,7 +197,7 @@ func TestServerRejectsPathsOutsideTheRoot(t *testing.T) {
 }
 
 func TestServerRejectsAStaleEditHash(t *testing.T) {
-	cs, _ := newTestSession(t)
+	cs, _ := newTestSessionWithProfile(t, config.ToolProfileFull)
 
 	res := callTool(t, cs, "edit", map[string]any{
 		"filepath": "main.go",
@@ -210,7 +250,10 @@ func TestServerCoalescesRapidSearchRefreshes(t *testing.T) {
 	t.Cleanup(func() { db.Close() })
 
 	clock := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	srv := New(db, root, config.DefaultIgnoredDirs)
+	srv := NewWithOptions(db, root, Options{
+		IgnoredDirs: config.DefaultIgnoredDirs,
+		ToolProfile: config.ToolProfileFull,
+	})
 	srv.now = func() time.Time { return clock }
 
 	ctx := context.Background()
@@ -256,7 +299,7 @@ func TestServerCoalescesRapidSearchRefreshes(t *testing.T) {
 }
 
 func TestServerReadNumberedAndAnchorEdit(t *testing.T) {
-	cs, root := newTestSession(t)
+	cs, root := newTestSessionWithProfile(t, config.ToolProfileFull)
 	dupCode := "package main\n\nfunc a() int {\n\treturn 1\n}\n\nfunc b() int {\n\treturn 1\n}\n"
 	require.NoError(t, os.WriteFile(filepath.Join(root, "dup.go"), []byte(dupCode), 0o644))
 
