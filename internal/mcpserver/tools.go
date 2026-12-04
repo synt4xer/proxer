@@ -2,6 +2,7 @@ package mcpserver
 
 import (
 	"context"
+	"errors"
 	"os"
 	"time"
 
@@ -32,6 +33,11 @@ type readInput struct {
 	Start    int    `json:"start,omitempty" jsonschema:"first line, inclusive (default 1)"`
 	End      int    `json:"end,omitempty" jsonschema:"last line, inclusive (default 60)"`
 	Numbered bool   `json:"numbered,omitempty" jsonschema:"prefix lines with 1-based line numbers (default false)"`
+	Symbol   string `json:"symbol,omitempty" jsonschema:"bare or qualified symbol name (mutually exclusive with start/end)"`
+}
+
+type outlineInput struct {
+	Filepath string `json:"filepath" jsonschema:"root-relative path (or absolute path inside root)"`
 }
 
 type editInput struct {
@@ -61,6 +67,7 @@ func (s *Server) registerTools() {
 	s.addIndexTool()
 	s.addSearchTool()
 	s.addFilesTool()
+	s.addOutlineTool()
 	s.addReadTool()
 	if s.toolProfile == config.ToolProfileFull {
 		s.addEditTool()
@@ -196,11 +203,37 @@ func (s *Server) addFilesTool() {
 	})
 }
 
+func (s *Server) addOutlineTool() {
+	mcp.AddTool(s.mcp, &mcp.Tool{
+		Name:        "outline",
+		Description: "Extract structural symbols and name_line/name_column LSP handoff hints from a file (capped at 64 KB).",
+	}, func(_ context.Context, _ *mcp.CallToolRequest, in outlineInput) (*mcp.CallToolResult, domain.OutlineResultJSON, error) {
+		res, err := tools.PerformOutline(s.root, in.Filepath)
+		if err != nil {
+			return nil, domain.OutlineResultJSON{}, err
+		}
+		return nil, res, nil
+	})
+}
+
 func (s *Server) addReadTool() {
 	mcp.AddTool(s.mcp, &mcp.Tool{
 		Name:        "read",
-		Description: "Read an inclusive line range from a root-relative file (capped at 64 KB / 4096 chars per line; returns content and full-file SHA-256 hash).",
+		Description: "Read an inclusive line range or named symbol from a root-relative file (capped at 64 KB / 4096 chars per line; returns content and full-file SHA-256 hash).",
 	}, func(_ context.Context, _ *mcp.CallToolRequest, in readInput) (*mcp.CallToolResult, domain.ReadResultJSON, error) {
+		if in.Symbol != "" {
+			if in.Start != 0 || in.End != 0 {
+				return nil, domain.ReadResultJSON{}, errors.New("symbol cannot be combined with start or end")
+			}
+			result, err := tools.PerformReadSymbol(s.root, in.Filepath, in.Symbol, tools.ReadOptions{
+				Numbered: in.Numbered,
+			})
+			if err != nil {
+				return nil, domain.ReadResultJSON{}, err
+			}
+			return nil, result, nil
+		}
+
 		start, end := in.Start, in.End
 		if start <= 0 {
 			start = 1
