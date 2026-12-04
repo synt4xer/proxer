@@ -89,10 +89,10 @@ func TestServerDefaultRetrievalProfileAndPayloadBudget(t *testing.T) {
 
 	initRes := cs.InitializeResult()
 	require.NotNil(t, initRes)
-	for _, toolName := range []string{"index", "search", "read", "status"} {
+	for _, toolName := range []string{"index", "search", "files", "read", "status"} {
 		assert.Contains(t, initRes.Instructions, toolName)
 	}
-	assert.Contains(t, initRes.Instructions, "four retrieval tools")
+	assert.Contains(t, initRes.Instructions, "five retrieval tools")
 	assert.NotContains(t, initRes.Instructions, "edit")
 
 	list, err := cs.ListTools(context.Background(), nil)
@@ -104,7 +104,7 @@ func TestServerDefaultRetrievalProfileAndPayloadBudget(t *testing.T) {
 		names = append(names, tool.Name)
 		byName[tool.Name] = tool
 	}
-	assert.ElementsMatch(t, []string{"index", "search", "read", "status"}, names)
+	assert.ElementsMatch(t, []string{"index", "search", "files", "read", "status"}, names)
 	assert.NotContains(t, byName, "edit", "default retrieval profile must omit edit")
 	assert.Contains(t, byName["search"].Description, "hashes")
 	assert.Contains(t, byName["read"].Description, "64 KB")
@@ -112,7 +112,7 @@ func TestServerDefaultRetrievalProfileAndPayloadBudget(t *testing.T) {
 
 	encoded, err := json.Marshal(list.Tools)
 	require.NoError(t, err)
-	assert.Less(t, len(encoded), 6500, "tightened retrieval tools/list payload should stay compact")
+	assert.Less(t, len(encoded), 8000, "tightened retrieval tools/list payload should stay compact")
 }
 
 func TestServerFullProfileExposesEditAndMetadata(t *testing.T) {
@@ -120,10 +120,10 @@ func TestServerFullProfileExposesEditAndMetadata(t *testing.T) {
 
 	initRes := cs.InitializeResult()
 	require.NotNil(t, initRes)
-	for _, toolName := range []string{"index", "search", "read", "edit", "status"} {
+	for _, toolName := range []string{"index", "search", "files", "read", "edit", "status"} {
 		assert.Contains(t, initRes.Instructions, toolName)
 	}
-	assert.Contains(t, initRes.Instructions, "five tools")
+	assert.Contains(t, initRes.Instructions, "six tools")
 
 	list, err := cs.ListTools(context.Background(), nil)
 	require.NoError(t, err)
@@ -134,13 +134,13 @@ func TestServerFullProfileExposesEditAndMetadata(t *testing.T) {
 		names = append(names, tool.Name)
 		byName[tool.Name] = tool
 	}
-	assert.ElementsMatch(t, []string{"index", "search", "read", "edit", "status"}, names)
+	assert.ElementsMatch(t, []string{"index", "search", "files", "read", "edit", "status"}, names)
 	assert.Contains(t, byName["edit"].Description, "old_content")
 	assert.Contains(t, byName["edit"].Description, "SHA-256")
 
 	encoded, err := json.Marshal(list.Tools)
 	require.NoError(t, err)
-	assert.Less(t, len(encoded), 8000, "tightened full tools/list payload should stay compact")
+	assert.Less(t, len(encoded), 9500, "tightened full tools/list payload should stay compact")
 }
 
 func TestServerWorkflow(t *testing.T) {
@@ -149,6 +149,27 @@ func TestServerWorkflow(t *testing.T) {
 	indexRes := callTool(t, cs, "index", map[string]any{})
 	require.False(t, indexRes.IsError)
 	assert.Contains(t, resultText(t, indexRes), "indexed_successfully")
+
+	filesRes := callTool(t, cs, "files", map[string]any{"lang": "go"})
+	require.False(t, filesRes.IsError)
+	var filesResp domain.FilesResponse
+	require.NoError(t, json.Unmarshal([]byte(resultText(t, filesRes)), &filesResp))
+	assert.Equal(t, []string{"main.go"}, filesResp.Files)
+
+	badFilesRes := callTool(t, cs, "files", map[string]any{"max_depth": -1})
+	assert.True(t, badFilesRes.IsError)
+
+	literalRes := callTool(t, cs, "search", map[string]any{
+		"keyword":     "processdata",
+		"mode":        "literal",
+		"ignore_case": true,
+		"lang":        "go",
+	})
+	require.False(t, literalRes.IsError)
+	var litFound domain.SearchResponse
+	require.NoError(t, json.Unmarshal([]byte(resultText(t, literalRes)), &litFound))
+	require.Len(t, litFound.Results, 1)
+	assert.Equal(t, "main.go", litFound.Results[0].Filepath)
 
 	searchRes := callTool(t, cs, "search", map[string]any{"keyword": "ProcessData"})
 	require.False(t, searchRes.IsError)
