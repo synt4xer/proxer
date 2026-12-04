@@ -112,3 +112,75 @@ done
 ```
 
 Baselines measured with macOS BSD `grep 2.6.0-FreeBSD`, BSD `sed`, and CPython `3.15.2`.
+
+---
+
+## 7. Polyglot Retrieval Evaluation Baseline (`2026-12-04`)
+
+Reproducible CI-gated evaluation harness in `internal/tools/polyglot_eval_test.go` and `internal/tools/polyglot_bench_test.go` (`CGO_ENABLED=0`, `Apple M1`, `Go 1.27.4`).
+
+### Suite & Overall Metrics
+
+- **Coverage:** `26` queries across `13` language families (`go`, `rust`, `java`, `cpp`, `csharp`, `tsjs`, `python`, `ruby`, `php`, `elixir`, `sql`, `iac`, `markdown`) and `7` query categories (`symbol_def`, `multi_term`, `subtoken`, `literal`, `path`, `common_token`, `large_file`), including a 220+ line Go file and test/import distractors.
+- **Recall@5:** `1.0000` (`26/26`)
+- **MRR:** `0.8846`
+- **Payload & Round-Trips (`search` + bounded `read`):** `50,821 B` total (`~12,705` est. tokens at `4 B/token`), `2.00` round-trips/query
+- **In-Process Search Latency:** `p50 = 342.0 µs` · `p95 = 1.10 ms`
+
+### Per-Language-Family Baseline
+
+| Family | Queries | Recall@5 | MRR | Notes |
+| --- | --- | --- | --- | --- |
+| `go` | 5 | 1.0000 | 1.0000 | `isTestPath` + `defLineRe` tuned |
+| `python` | 2 | 1.0000 | 1.0000 | `test_*.py` demoted |
+| `ruby` | 1 | 1.0000 | 1.0000 | `*_spec.rb` demoted |
+| `tsjs` | 2 | 1.0000 | 1.0000 | `*.test.ts` demoted |
+| `php` | 1 | 1.0000 | 1.0000 | — |
+| `sql` | 3 | 1.0000 | 1.0000 | — |
+| `iac` | 2 | 1.0000 | 1.0000 | HCL + YAML |
+| `markdown` | 1 | 1.0000 | 1.0000 | `--kind docs` |
+| `rust` | 2 | 1.0000 | 0.7500 | `pub struct` / subtoken ranking gap |
+| `cpp` | 2 | 1.0000 | 0.7500 | `#include` / literal ranking gap |
+| `elixir` | 2 | 1.0000 | 0.7500 | `defmodule` / `*_test.exs` gap |
+| `csharp` | 2 | 1.0000 | 0.5000 | `*Tests.cs` not yet demoted |
+| `java` | 1 | 1.0000 | 0.5000 | `*Test.java` not yet demoted |
+
+### Polyglot Microbenchmarks (`CGO_ENABLED=0`)
+
+| Benchmark | Latency (`ns/op`) | Allocations |
+| --- | --- | --- |
+| `BenchmarkPolyglotColdIndex` | `5.10 ms/op` | `251.2 KB/op` · `2,943 allocs/op` |
+| `BenchmarkPolyglotNoOpRefresh` | `1.92 ms/op` | `135.1 KB/op` · `1,093 allocs/op` |
+| `BenchmarkPolyglotSearchCommonTerm` (`return`) | `588.5 µs/op` | `83.0 KB/op` · `562 allocs/op` |
+| `BenchmarkPolyglotSearchRareLiteral` (`ResolveFailoverUpstream`) | `200.3 µs/op` | `14.6 KB/op` · `155 allocs/op` |
+| `BenchmarkPolyglotSearchAndRead` (`VerifyAccessToken`) | `318.5 µs/op` | `38.5 KB/op` · `342 allocs/op` |
+
+### Proxer vs `grep -rn` + Full-File Read (Proxer Repo, 91 Files, 5 Symbol Queries)
+
+Measured across 5 symbol lookups (`PerformSearch`, `SchemaVersion`, `IsSensitivePath`, `buildMatchQuery`, `writeFileAtomically`) with a fresh binary and fresh temporary DB:
+
+| Workflow | Total Payload | Est. Tokens | Avg Latency / Query |
+| --- | --- | --- | --- |
+| **Proxer** (`search --no-refresh` + bounded `read`) | **16,857 B** | **~4,214** | `21.8 ms` |
+| **`grep -rn` + full-file read** | **62,957 B** | **~15,739** (`3.73×`) | `21.8 ms` |
+
+### Reproduce & Regression Gate
+
+```bash
+# Run deterministic polyglot eval & regression gate
+CGO_ENABLED=0 go test -v -run TestPolyglotEvalBaseline ./internal/tools
+
+# Run polyglot microbenchmarks
+CGO_ENABLED=0 go test -run=^$ -bench=BenchmarkPolyglot -benchmem ./internal/tools
+```
+
+Optional local real-OSS comparison (replace `REPO` with any local checkout):
+
+```bash
+CGO_ENABLED=0 go build -o /tmp/proxer-bench ./cmd/proxer
+rm -f /tmp/proxer-oss.db*
+/tmp/proxer-bench index --root "$REPO" --db /tmp/proxer-oss.db
+/tmp/proxer-bench search --root "$REPO" --db /tmp/proxer-oss.db --no-refresh -k "<symbol>"
+```
+
+**Regression gate rule:** Any ranking change (Phase 3) or parser/grammar change (Phase 4) must run `TestPolyglotEvalBaseline` and must not regress `Recall@5` or `MRR` on any language family without documented justification.
