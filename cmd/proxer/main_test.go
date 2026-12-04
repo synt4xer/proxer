@@ -164,6 +164,8 @@ func TestCLIGoldenEnvelopes(t *testing.T) {
 		"line":     jsonInt,
 		"snippet":  jsonString,
 		"match":    jsonString,
+		"role":     jsonString,
+		"symbol":   jsonString,
 		"hash":     jsonString,
 	})
 	assert.Equal(t, "main.go", unmarshalJSON[string](t, firstResult["filepath"]))
@@ -513,4 +515,23 @@ func TestCLISearchMaxPerFileAndCustomExtensions(t *testing.T) {
 	}
 	assert.Equal(t, 2, myextHits, "--max-per-file 2 must return 2 non-overlapping chunks from multi.myext")
 	assert.True(t, sawBuildfile, "custom exact_names must be indexed and searchable")
+}
+
+func TestCLIFilesAndScopedExactSearch(t *testing.T) {
+	root := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(root, "pkg"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(root, "pkg", "auth.go"), []byte("package pkg\n\nfunc VerifyToken() bool { return true }\n"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(root, "pkg", "auth_test.go"), []byte("package pkg\n\nimport \"testing\"\n\nfunc TestVerify(t *testing.T) { VerifyToken() }\n"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(root, "README.md"), []byte("# Docs\nVerifyToken\n"), 0o644))
+
+	code, stdout, stderr := runCLI([]string{"--root", root, "files", "--lang", "go", "--kind", "test"}, "")
+	filesObj := decodeSingleLineJSON(t, code, stdout, stderr)
+	files := unmarshalJSON[[]string](t, filesObj["files"])
+	assert.Equal(t, []string{"pkg/auth_test.go"}, files)
+
+	code, stdout, stderr = runCLI([]string{"--root", root, "search", "-k", "verifytoken", "--mode", "literal", "-i", "--path", "pkg", "--glob", "**/*.go", "--lang", "go"}, "")
+	searchObj := decodeSingleLineJSON(t, code, stdout, stderr)
+	results := unmarshalJSON[[]map[string]jsontext.Value](t, searchObj["results"])
+	require.Len(t, results, 2)
+	assert.Equal(t, "pkg/auth.go", unmarshalJSON[string](t, results[0]["filepath"]))
 }

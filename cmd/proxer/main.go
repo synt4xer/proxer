@@ -157,6 +157,11 @@ func newRootCommand(state *cliState) *cobra.Command {
 	var kind string
 	var maxPerFile int
 	var noRefresh bool
+	var pathPrefix string
+	var globPattern string
+	var lang string
+	var mode string
+	var ignoreCase bool
 	searchCmd := &cobra.Command{
 		Use:   "search",
 		Short: "Search codebase using keyword",
@@ -176,6 +181,11 @@ func newRootCommand(state *cliState) *cobra.Command {
 				Limit:            limit,
 				Kind:             kind,
 				MaxPerFile:       maxPerFile,
+				PathPrefix:       pathPrefix,
+				Glob:             globPattern,
+				Lang:             lang,
+				Mode:             mode,
+				IgnoreCase:       ignoreCase,
 			})
 			if err != nil {
 				return err
@@ -183,10 +193,15 @@ func newRootCommand(state *cliState) *cobra.Command {
 			return writeJSON(cmd.OutOrStdout(), result)
 		},
 	}
-	searchCmd.Flags().StringVarP(&keyword, "keyword", "k", "", "Keyword for FTS5 search (required)")
+	searchCmd.Flags().StringVarP(&keyword, "keyword", "k", "", "Keyword for search (required)")
 	searchCmd.Flags().IntVarP(&limit, "limit", "n", 5, "Maximum number of results to return (1 to 50)")
-	searchCmd.Flags().StringVar(&kind, "kind", "all", "Which files to search: code, docs, or all (all orders code before docs before generated assets)")
+	searchCmd.Flags().StringVar(&kind, "kind", "all", "Which files to search: code, test, docs, or all (all orders code before test before docs before assets)")
 	searchCmd.Flags().IntVar(&maxPerFile, "max-per-file", 1, "Maximum non-overlapping chunks returned per file (1 to 5)")
+	searchCmd.Flags().StringVar(&pathPrefix, "path", "", "Restrict matches to a root-relative directory or file prefix")
+	searchCmd.Flags().StringVar(&globPattern, "glob", "", "Restrict matches by path or basename glob (supports **)")
+	searchCmd.Flags().StringVar(&lang, "lang", "", "Restrict matches to a canonical language or alias (e.g. go, ts, python)")
+	searchCmd.Flags().StringVar(&mode, "mode", "fts", "Search mode: fts, literal, or regex")
+	searchCmd.Flags().BoolVarP(&ignoreCase, "ignore-case", "i", false, "Case-insensitive matching for literal and regex modes")
 	searchCmd.Flags().BoolVar(&noRefresh, "no-refresh", false, "Query the index as it stands instead of bringing it up to date first (also PROXER_NO_REFRESH=1)")
 	searchCmd.MarkFlagRequired("keyword")
 
@@ -285,7 +300,47 @@ func newRootCommand(state *cliState) *cobra.Command {
 	statusCmd.Flags().BoolVar(&statusVacuum, "vacuum", false, "Run FTS5 optimize, VACUUM, and WAL checkpoint on the database")
 	statusCmd.Flags().BoolVar(&statusPrune, "prune", false, "Delete orphaned harness databases whose recorded project root no longer exists")
 
-	rootCmd.AddCommand(indexCmd, searchCmd, readCmd, editCmd, statusCmd, newMCPCommand(state))
+	var filesPath string
+	var filesGlob string
+	var filesLang string
+	var filesKind string
+	var filesMaxDepth int
+	var filesLimit int
+	filesCmd := &cobra.Command{
+		Use:   "files",
+		Short: "Discover eligible project files under root",
+		Annotations: map[string]string{
+			skipDBAnnotation: "true",
+		},
+		RunE: func(cmd *cobra.Command, args []string) error {
+			result, err := tools.PerformFiles(state.root, tools.FilesOptions{
+				Ctx:              cmd.Context(),
+				ReadOnly:         state.readOnly,
+				IgnoredDirs:      state.cfg.IgnoredDirs,
+				IndexSensitive:   state.cfg.IndexSensitive,
+				CustomExtensions: state.cfg.Extensions,
+				CustomExactNames: state.cfg.ExactNames,
+				PathPrefix:       filesPath,
+				Glob:             filesGlob,
+				Lang:             filesLang,
+				Kind:             filesKind,
+				MaxDepth:         filesMaxDepth,
+				Limit:            filesLimit,
+			})
+			if err != nil {
+				return err
+			}
+			return writeJSON(cmd.OutOrStdout(), result)
+		},
+	}
+	filesCmd.Flags().StringVar(&filesPath, "path", "", "Restrict files to a root-relative directory or file prefix")
+	filesCmd.Flags().StringVar(&filesGlob, "glob", "", "Restrict files by path or basename glob (supports **)")
+	filesCmd.Flags().StringVar(&filesLang, "lang", "", "Restrict files to a canonical language or alias (e.g. go, ts, python)")
+	filesCmd.Flags().StringVar(&filesKind, "kind", "all", "Filter by kind: code, test, docs, or all")
+	filesCmd.Flags().IntVar(&filesMaxDepth, "max-depth", 0, "Maximum directory depth (0 for unlimited)")
+	filesCmd.Flags().IntVarP(&filesLimit, "limit", "n", 100, "Maximum number of file paths to return (1 to 1000)")
+
+	rootCmd.AddCommand(indexCmd, searchCmd, filesCmd, readCmd, editCmd, statusCmd, newMCPCommand(state))
 	rootCmd.SilenceUsage = true
 	rootCmd.SilenceErrors = true
 

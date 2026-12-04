@@ -16,10 +16,15 @@ import (
 type indexInput struct{}
 
 type searchInput struct {
-	Keyword    string `json:"keyword" jsonschema:"search terms (token prefix, AND-first with OR fallback)"`
+	Keyword    string `json:"keyword" jsonschema:"search terms or pattern"`
 	Limit      int    `json:"limit,omitempty" jsonschema:"max results, clamped 1..50 (default 5)"`
-	Kind       string `json:"kind,omitempty" jsonschema:"filter: code, docs, or all (default all)"`
+	Kind       string `json:"kind,omitempty" jsonschema:"filter: code, test, docs, or all (default all)"`
 	MaxPerFile int    `json:"max_per_file,omitempty" jsonschema:"max non-overlapping chunks per file, clamped 1..5 (default 1)"`
+	Path       string `json:"path,omitempty" jsonschema:"root-relative path prefix"`
+	Glob       string `json:"glob,omitempty" jsonschema:"path/basename glob (supports **)"`
+	Lang       string `json:"lang,omitempty" jsonschema:"language filter (e.g. go, ts, python)"`
+	Mode       string `json:"mode,omitempty" jsonschema:"search mode: fts, literal, or regex (default fts)"`
+	IgnoreCase bool   `json:"ignore_case,omitempty" jsonschema:"case-insensitive matching for literal/regex"`
 }
 
 type readInput struct {
@@ -43,9 +48,19 @@ type statusInput struct {
 	Vacuum bool `json:"vacuum,omitempty" jsonschema:"run FTS5 optimize, VACUUM, and WAL checkpoint"`
 }
 
+type filesInput struct {
+	Path     string `json:"path,omitempty" jsonschema:"root-relative path prefix"`
+	Glob     string `json:"glob,omitempty" jsonschema:"path/basename glob (supports **)"`
+	Lang     string `json:"lang,omitempty" jsonschema:"language filter"`
+	Kind     string `json:"kind,omitempty" jsonschema:"filter: code, test, docs, or all"`
+	MaxDepth int    `json:"max_depth,omitempty" jsonschema:"max directory depth (0 unlimited)"`
+	Limit    int    `json:"limit,omitempty" jsonschema:"max paths (default 100)"`
+}
+
 func (s *Server) registerTools() {
 	s.addIndexTool()
 	s.addSearchTool()
+	s.addFilesTool()
 	s.addReadTool()
 	if s.toolProfile == config.ToolProfileFull {
 		s.addEditTool()
@@ -109,11 +124,16 @@ func (s *Server) addSearchTool() {
 			Limit:            in.Limit,
 			Kind:             in.Kind,
 			MaxPerFile:       in.MaxPerFile,
+			PathPrefix:       in.Path,
+			Glob:             in.Glob,
+			Lang:             in.Lang,
+			Mode:             in.Mode,
+			IgnoreCase:       in.IgnoreCase,
 		})
 		if err != nil {
 			return nil, domain.SearchResponse{}, err
 		}
-		if !noRefresh {
+		if !noRefresh && (in.Mode == "" || in.Mode == "fts") {
 			s.recordRefresh()
 		}
 		if response.Results == nil {
@@ -145,6 +165,35 @@ func (s *Server) invalidateRefresh() {
 	s.mu.Lock()
 	s.lastRefreshAt = time.Time{}
 	s.mu.Unlock()
+}
+
+func (s *Server) addFilesTool() {
+	mcp.AddTool(s.mcp, &mcp.Tool{
+		Name:        "files",
+		Description: "List eligible project files sorted by path (respects .gitignore; bounded to limit and 32 KB).",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in filesInput) (*mcp.CallToolResult, domain.FilesResponse, error) {
+		resp, err := tools.PerformFiles(s.root, tools.FilesOptions{
+			Ctx:              ctx,
+			ReadOnly:         s.readOnly,
+			IgnoredDirs:      s.ignoredDirs,
+			IndexSensitive:   s.indexSensitive,
+			CustomExtensions: s.customExtensions,
+			CustomExactNames: s.customExactNames,
+			PathPrefix:       in.Path,
+			Glob:             in.Glob,
+			Lang:             in.Lang,
+			Kind:             in.Kind,
+			MaxDepth:         in.MaxDepth,
+			Limit:            in.Limit,
+		})
+		if err != nil {
+			return nil, domain.FilesResponse{}, err
+		}
+		if resp.Files == nil {
+			resp.Files = []string{}
+		}
+		return nil, resp, nil
+	})
 }
 
 func (s *Server) addReadTool() {
