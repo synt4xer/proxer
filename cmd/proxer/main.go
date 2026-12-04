@@ -122,8 +122,10 @@ func newRootCommand(state *cliState) *cobra.Command {
 		Short: "Scan and index the local directory",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			refreshed, err := indexer.IndexProjectWithOptions(state.db, state.root, indexer.IndexOptions{
-				IgnoredDirs:    state.cfg.IgnoredDirs,
-				IndexSensitive: state.cfg.IndexSensitive,
+				IgnoredDirs:      state.cfg.IgnoredDirs,
+				IndexSensitive:   state.cfg.IndexSensitive,
+				CustomExtensions: state.cfg.Extensions,
+				CustomExactNames: state.cfg.ExactNames,
 			})
 			if err != nil {
 				return fmt.Errorf("indexing failed: %w", err)
@@ -153,6 +155,7 @@ func newRootCommand(state *cliState) *cobra.Command {
 	var keyword string
 	var limit int
 	var kind string
+	var maxPerFile int
 	var noRefresh bool
 	searchCmd := &cobra.Command{
 		Use:   "search",
@@ -163,13 +166,16 @@ func newRootCommand(state *cliState) *cobra.Command {
 			}
 
 			result, err := tools.PerformSearch(state.db, state.root, keyword, tools.SearchOptions{
-				Ctx:            cmd.Context(),
-				NoRefresh:      noRefresh || config.RefreshDisabled(),
-				ReadOnly:       state.readOnly,
-				IgnoredDirs:    state.cfg.IgnoredDirs,
-				IndexSensitive: state.cfg.IndexSensitive,
-				Limit:          limit,
-				Kind:           kind,
+				Ctx:              cmd.Context(),
+				NoRefresh:        noRefresh || config.RefreshDisabled(),
+				ReadOnly:         state.readOnly,
+				IgnoredDirs:      state.cfg.IgnoredDirs,
+				IndexSensitive:   state.cfg.IndexSensitive,
+				CustomExtensions: state.cfg.Extensions,
+				CustomExactNames: state.cfg.ExactNames,
+				Limit:            limit,
+				Kind:             kind,
+				MaxPerFile:       maxPerFile,
 			})
 			if err != nil {
 				return err
@@ -180,6 +186,7 @@ func newRootCommand(state *cliState) *cobra.Command {
 	searchCmd.Flags().StringVarP(&keyword, "keyword", "k", "", "Keyword for FTS5 search (required)")
 	searchCmd.Flags().IntVarP(&limit, "limit", "n", 5, "Maximum number of results to return (1 to 50)")
 	searchCmd.Flags().StringVar(&kind, "kind", "all", "Which files to search: code, docs, or all (all orders code before docs before generated assets)")
+	searchCmd.Flags().IntVar(&maxPerFile, "max-per-file", 1, "Maximum non-overlapping chunks returned per file (1 to 5)")
 	searchCmd.Flags().BoolVar(&noRefresh, "no-refresh", false, "Query the index as it stands instead of bringing it up to date first (also PROXER_NO_REFRESH=1)")
 	searchCmd.MarkFlagRequired("keyword")
 
@@ -231,11 +238,13 @@ func newRootCommand(state *cliState) *cobra.Command {
 
 			hasRange := cmd.Flags().Changed("start") || cmd.Flags().Changed("end")
 			result, err := tools.PerformEditWithOptions(cmd.Context(), state.db, state.root, editFilepath, editStart, editEnd, string(newContentBytes), editHash, tools.EditOptions{
-				IgnoredDirs:    state.cfg.IgnoredDirs,
-				IndexSensitive: state.cfg.IndexSensitive,
-				OldContent:     editOld,
-				Occurrence:     editOccurrence,
-				HasRange:       hasRange,
+				IgnoredDirs:      state.cfg.IgnoredDirs,
+				IndexSensitive:   state.cfg.IndexSensitive,
+				CustomExtensions: state.cfg.Extensions,
+				CustomExactNames: state.cfg.ExactNames,
+				OldContent:       editOld,
+				Occurrence:       editOccurrence,
+				HasRange:         hasRange,
 			})
 			if err != nil {
 				return err
