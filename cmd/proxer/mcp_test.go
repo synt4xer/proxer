@@ -35,6 +35,10 @@ func TestMCPCommandDescriptionAndErrors(t *testing.T) {
 	code, _, stderr = runCLI([]string{"--root", root, "--db", filepath.Join(roDir, "sub", "index.db"), "mcp"}, "")
 	assert.NotEqual(t, 0, code)
 	assert.Contains(t, stderr, "failed to initialize DB")
+
+	code, _, stderr = runCLI([]string{"--root", root, "mcp", "--tools", "invalid"}, "")
+	assert.NotEqual(t, 0, code)
+	assert.Contains(t, stderr, "invalid tool profile")
 }
 
 // TestMCPCommandServesAReadOnlyDatabase covers the recovery arm of the mcp

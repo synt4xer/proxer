@@ -15,34 +15,42 @@ import (
 
 const defaultRefreshCooldown = 2 * time.Second
 
-const instructions = `proxer indexes a local project and exposes five tools: index, search, read, edit, and status.
+const (
+	retrievalInstructions = `proxer indexes a local project and exposes four retrieval tools: index, search, read, and status. Paths passed to read are relative to the project root (absolute paths inside the root are accepted; paths outside are rejected). search auto-refreshes the index with a short cooldown.`
 
-Paths passed to read and edit are relative to the project root; absolute paths inside the root are also accepted. A path that resolves outside the root is rejected, never clamped or rewritten. search refreshes the index before it queries (with a short cooldown), so files changed by other tools are found without calling index first; index is still there to pay that cost up front. Search to locate code, read before editing (or use search's hash directly with anchor-mode edit), edit reindexes the file it changes, and status inspects index health and maintenance state.`
+	fullInstructions = `proxer indexes a local project and exposes five tools: index, search, read, edit, and status. Paths passed to read and edit are relative to the project root (absolute paths inside the root are accepted; paths outside are rejected). search auto-refreshes the index with a short cooldown; edit updates the file atomically and reindexes it.`
+)
 
 type Options struct {
-	IgnoredDirs    []string
-	IndexSensitive bool
-	DBPath         string
-	ReadOnly       bool
-	InstallMode    string
-	SkillDir       string
+	IgnoredDirs      []string
+	IndexSensitive   bool
+	CustomExtensions map[string]config.FileKind
+	CustomExactNames map[string]config.FileKind
+	DBPath           string
+	ReadOnly         bool
+	InstallMode      string
+	SkillDir         string
+	ToolProfile      string
 }
 
 type Server struct {
-	db              *sqlx.DB
-	root            string
-	dbPath          string
-	ignoredDirs     []string
-	indexSensitive  bool
-	readOnly        bool
-	installMode     string
-	skillDir        string
-	noRefresh       bool
-	refreshCooldown time.Duration
-	now             func() time.Time
-	mu              sync.Mutex
-	lastRefreshAt   time.Time
-	mcp             *mcp.Server
+	db               *sqlx.DB
+	root             string
+	dbPath           string
+	ignoredDirs      []string
+	indexSensitive   bool
+	customExtensions map[string]config.FileKind
+	customExactNames map[string]config.FileKind
+	readOnly         bool
+	installMode      string
+	skillDir         string
+	toolProfile      string
+	noRefresh        bool
+	refreshCooldown  time.Duration
+	now              func() time.Time
+	mu               sync.Mutex
+	lastRefreshAt    time.Time
+	mcp              *mcp.Server
 }
 
 // New builds the MCP server for a project root. The caller owns db and must
@@ -52,25 +60,37 @@ func New(db *sqlx.DB, root string, ignoredDirs []string) *Server {
 }
 
 func NewWithOptions(db *sqlx.DB, root string, opts Options) *Server {
+	profile := opts.ToolProfile
+	if profile == "" {
+		profile = config.ToolProfileRetrieval
+	}
+	instr := retrievalInstructions
+	if profile == config.ToolProfileFull {
+		instr = fullInstructions
+	}
+
 	// A harness spawns the server once, so the environment is read here rather
 	// than per tool call. PROXER_NO_REFRESH=1 turns every search into a pure
 	// read, which is the escape hatch for a caller that must not write.
 	s := &Server{
-		db:              db,
-		root:            root,
-		dbPath:          opts.DBPath,
-		ignoredDirs:     opts.IgnoredDirs,
-		indexSensitive:  opts.IndexSensitive,
-		readOnly:        opts.ReadOnly,
-		installMode:     opts.InstallMode,
-		skillDir:        opts.SkillDir,
-		noRefresh:       config.RefreshDisabled(),
-		refreshCooldown: defaultRefreshCooldown,
-		now:             time.Now,
+		db:               db,
+		root:             root,
+		dbPath:           opts.DBPath,
+		ignoredDirs:      opts.IgnoredDirs,
+		indexSensitive:   opts.IndexSensitive,
+		customExtensions: opts.CustomExtensions,
+		customExactNames: opts.CustomExactNames,
+		readOnly:         opts.ReadOnly,
+		installMode:      opts.InstallMode,
+		skillDir:         opts.SkillDir,
+		toolProfile:      profile,
+		noRefresh:        config.RefreshDisabled(),
+		refreshCooldown:  defaultRefreshCooldown,
+		now:              time.Now,
 	}
 	s.mcp = mcp.NewServer(
 		&mcp.Implementation{Name: "proxer", Version: config.Version},
-		&mcp.ServerOptions{Instructions: instructions},
+		&mcp.ServerOptions{Instructions: instr},
 	)
 	s.registerTools()
 	return s
