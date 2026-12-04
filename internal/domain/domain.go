@@ -1,5 +1,7 @@
 package domain
 
+import "github.com/synt4xer/proxer/internal/outline"
+
 type SearchResultDB struct {
 	Filepath  string  `db:"filepath"`
 	StartLine int     `db:"start_line"`
@@ -85,15 +87,30 @@ type FilesResponse struct {
 }
 
 type ReadResultJSON struct {
-	Root       string `json:"root"`
-	Filepath   string `json:"filepath"`
-	StartLine  int    `json:"start_line"`
-	EndLine    int    `json:"end_line"`
-	TotalLines int    `json:"total_lines"`
-	Truncated  bool   `json:"truncated"`
-	NextStart  int    `json:"next_start,omitempty,omitzero"`
-	Content    string `json:"content"`
-	Hash       string `json:"hash"`
+	Root         string `json:"root"`
+	Filepath     string `json:"filepath"`
+	StartLine    int    `json:"start_line"`
+	EndLine      int    `json:"end_line"`
+	TotalLines   int    `json:"total_lines"`
+	Truncated    bool   `json:"truncated"`
+	NextStart    int    `json:"next_start,omitempty,omitzero"`
+	Approximate  bool   `json:"approximate,omitempty,omitzero"`
+	PartialParse bool   `json:"partial_parse,omitempty,omitzero"`
+	Content      string `json:"content"`
+	Hash         string `json:"hash"`
+}
+
+type OutlineResultJSON struct {
+	Root         string           `json:"root"`
+	Filepath     string           `json:"filepath"`
+	Language     string           `json:"language"`
+	TotalLines   int              `json:"total_lines"`
+	Engine       string           `json:"engine"`
+	Approximate  bool             `json:"approximate"`
+	PartialParse bool             `json:"partial_parse"`
+	Truncated    bool             `json:"truncated"`
+	Hash         string           `json:"hash"`
+	Symbols      []outline.Symbol `json:"symbols"`
 }
 
 type EditResultJSON struct {
