@@ -179,3 +179,34 @@ func TestPathHasIgnoredDir(t *testing.T) {
 		})
 	}
 }
+
+func TestIsIndexableFileNameWithRulesAndSensitivePrecedence(t *testing.T) {
+	customExts := map[string]config.FileKind{
+		".myext": config.KindCode,
+		".pem":   config.KindCode, // must still be blocked by IsSensitiveFileName
+	}
+	customNames := map[string]config.FileKind{
+		"MyBuildfile": config.KindCode,
+		".env.prod":   config.KindCode, // must still be blocked by IsSensitiveFileName
+	}
+
+	ok, reason := filesystem.IsIndexableFileNameWithRules("widget.myext", false, customExts, customNames)
+	assert.True(t, ok)
+	assert.Equal(t, filesystem.SkipNone, reason)
+
+	ok, reason = filesystem.IsIndexableFileNameWithRules("MyBuildfile", false, customExts, customNames)
+	assert.True(t, ok)
+	assert.Equal(t, filesystem.SkipNone, reason)
+
+	ok, reason = filesystem.IsIndexableFileNameWithRules("server.pem", false, customExts, customNames)
+	assert.False(t, ok)
+	assert.Equal(t, filesystem.SkipSensitive, reason)
+
+	ok, reason = filesystem.IsIndexableFileNameWithRules(".env.prod", false, customExts, customNames)
+	assert.False(t, ok)
+	assert.Equal(t, filesystem.SkipSensitive, reason)
+
+	ok, reason = filesystem.IsIndexableFileNameWithRules("server.pem", true, customExts, customNames)
+	assert.True(t, ok)
+	assert.Equal(t, filesystem.SkipNone, reason)
+}

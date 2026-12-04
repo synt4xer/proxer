@@ -72,3 +72,42 @@ func TestLoadIgnoredDirsRejectsMalformedConfig(t *testing.T) {
 		})
 	}
 }
+
+func TestLoadProjectConfigCustomExtensionsAndExactNames(t *testing.T) {
+	root := writeProjectConfig(t, `{
+		"extensions": {".MYEXT": "code", ".notes": "docs"},
+		"exact_names": {"MyBuildfile": "code", "CHANGELOG": "docs"}
+	}`)
+
+	cfg, err := config.LoadProjectConfig(root)
+	require.NoError(t, err)
+	assert.Equal(t, config.KindCode, cfg.Extensions[".myext"])
+	assert.Equal(t, config.KindDocs, cfg.Extensions[".notes"])
+	assert.Equal(t, config.KindCode, cfg.ExactNames["MyBuildfile"])
+	assert.Equal(t, config.KindDocs, cfg.ExactNames["CHANGELOG"])
+}
+
+func TestLoadProjectConfigRejectsInvalidCustomEntries(t *testing.T) {
+	tests := []struct {
+		name string
+		body string
+	}{
+		{name: "MissingDot", body: `{"extensions": {"myext": "code"}}`},
+		{name: "BareDot", body: `{"extensions": {".": "code"}}`},
+		{name: "ExtWithSlash", body: `{"extensions": {".a/b": "code"}}`},
+		{name: "ExtWithSpace", body: `{"extensions": {".my ext": "code"}}`},
+		{name: "ExtInvalidKind", body: `{"extensions": {".myext": "test"}}`},
+		{name: "ExactNameEmpty", body: `{"exact_names": {"": "code"}}`},
+		{name: "ExactNameDotDot", body: `{"exact_names": {"..": "code"}}`},
+		{name: "ExactNameWithSlash", body: `{"exact_names": {"dir/file": "code"}}`},
+		{name: "ExactNameInvalidKind", body: `{"exact_names": {"MyFile": "binary"}}`},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := config.LoadProjectConfig(writeProjectConfig(t, tt.body))
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), config.ConfigFile)
+		})
+	}
+}

@@ -8,6 +8,7 @@ import (
 
 	"github.com/jmoiron/sqlx"
 	"github.com/synt4xer/proxer/database"
+	"github.com/synt4xer/proxer/internal/config"
 	"github.com/synt4xer/proxer/internal/domain"
 	"github.com/synt4xer/proxer/internal/filesystem"
 	"github.com/synt4xer/proxer/internal/indexer"
@@ -117,14 +118,16 @@ func buildMatchQueries(keyword string) (andQuery, orQuery string, multiTerm bool
 // gets the default instead of an error. Kind filters and orders the results by
 // path class: the empty value keeps all of them, code first.
 type SearchOptions struct {
-	Ctx            context.Context
-	NoRefresh      bool
-	ReadOnly       bool
-	IgnoredDirs    []string
-	IndexSensitive bool
-	Limit          int
-	Kind           string
-	MaxPerFile     int
+	Ctx              context.Context
+	NoRefresh        bool
+	ReadOnly         bool
+	IgnoredDirs      []string
+	IndexSensitive   bool
+	CustomExtensions map[string]config.FileKind
+	CustomExactNames map[string]config.FileKind
+	Limit            int
+	Kind             string
+	MaxPerFile       int
 }
 
 // PerformSearch answers a keyword query from the index. Unless the caller opts
@@ -150,10 +153,12 @@ func PerformSearch(db *sqlx.DB, root, keyword string, opts SearchOptions) (domai
 		response.StaleReason = "readonly"
 	} else if !opts.NoRefresh {
 		refreshed, err := indexer.IndexProjectWithOptions(db, root, indexer.IndexOptions{
-			Ctx:            opts.Ctx,
-			IgnoredDirs:    opts.IgnoredDirs,
-			IndexSensitive: opts.IndexSensitive,
-			BusyTimeoutMS:  database.SearchRefreshBusyTimeoutMS,
+			Ctx:              opts.Ctx,
+			IgnoredDirs:      opts.IgnoredDirs,
+			IndexSensitive:   opts.IndexSensitive,
+			CustomExtensions: opts.CustomExtensions,
+			CustomExactNames: opts.CustomExactNames,
+			BusyTimeoutMS:    database.SearchRefreshBusyTimeoutMS,
 		})
 		if err != nil {
 			switch {
@@ -193,8 +198,12 @@ func PerformSearch(db *sqlx.DB, root, keyword string, opts SearchOptions) (domai
 	maxPerFile := clampMaxPerFile(opts.MaxPerFile)
 	window := candidateWindow(limit)
 
+	classifier := pathClassifier{
+		customExts:  opts.CustomExtensions,
+		customNames: opts.CustomExactNames,
+	}
 	terms := searchTerms(keyword)
-	candidates, total, filteredSensitive, err := fetchCandidates(db, andQuery, orQuery, multiTerm, terms, kind, limit, maxPerFile, window, opts.IndexSensitive)
+	candidates, total, filteredSensitive, err := fetchCandidates(db, andQuery, orQuery, multiTerm, terms, kind, limit, maxPerFile, window, opts.IndexSensitive, classifier)
 	if err != nil {
 		return domain.SearchResponse{}, err
 	}
@@ -207,15 +216,15 @@ func PerformSearch(db *sqlx.DB, root, keyword string, opts SearchOptions) (domai
 	// documentation excluded; on a tree where the kinds are interleaved the
 	// ordinary query already answered and this costs nothing.
 	if kind == kindAll && total >= window {
-		parts := partitionByKind(eligible)
+		parts := classifier.partitionByKind(eligible)
 		if len(parts[kindCode]) == 0 && len(parts[kindTest]) == 0 {
-			hidden, err := rankedCandidates(db, excludeDocs(orQuery), window)
+			hidden, err := rankedCandidates(db, classifier.excludeDocs(orQuery), window)
 			if err != nil {
 				return domain.SearchResponse{}, err
 			}
 			hidden, _ = filterSensitiveCandidates(hidden, opts.IndexSensitive)
-			applySymbolScoring(hidden, terms)
-			eligible = append(filterKind(dedupeByFile(hidden, maxPerFile), kindCode), eligible...)
+			classifier.applySymbolScoring(hidden, terms)
+			eligible = append(classifier.filterKind(dedupeByFile(hidden, maxPerFile), kindCode), eligible...)
 		}
 	}
 
@@ -259,12 +268,12 @@ func PerformSearch(db *sqlx.DB, root, keyword string, opts SearchOptions) (domai
 	return response, nil
 }
 
-func applyKindQuery(matchQuery string, kind fileKind) string {
+func applyKindQuery(matchQuery string, kind fileKind, classifier pathClassifier) string {
 	switch kind {
 	case kindCode:
-		return excludeDocs(matchQuery)
+		return classifier.excludeDocs(matchQuery)
 	case kindDocs:
-		return restrictToDocs(matchQuery)
+		return classifier.restrictToDocs(matchQuery)
 	default:
 		return matchQuery
 	}
@@ -273,9 +282,9 @@ func applyKindQuery(matchQuery string, kind fileKind) string {
 // fetchCandidates runs AND-first for multi-term queries so co-occurring matches
 // rank first without single-token noise flooding, falling back to OR only when
 // AND returns fewer unique files than limit.
-func fetchCandidates(db *sqlx.DB, andQuery, orQuery string, multiTerm bool, terms []string, kind fileKind, limit, maxPerFile, window int, indexSensitive bool) ([]domain.SearchResultDB, int, int, error) {
+func fetchCandidates(db *sqlx.DB, andQuery, orQuery string, multiTerm bool, terms []string, kind fileKind, limit, maxPerFile, window int, indexSensitive bool, classifier pathClassifier) ([]domain.SearchResultDB, int, int, error) {
 	if !multiTerm {
-		matchQuery := applyKindQuery(orQuery, kind)
+		matchQuery := applyKindQuery(orQuery, kind, classifier)
 		candidates, err := rankedCandidates(db, matchQuery, window)
 		if err != nil {
 			return nil, 0, 0, err
@@ -285,19 +294,19 @@ func fetchCandidates(db *sqlx.DB, andQuery, orQuery string, multiTerm bool, term
 			return nil, 0, 0, err
 		}
 		candidates, filtered := filterSensitiveCandidates(candidates, indexSensitive)
-		applySymbolScoring(candidates, terms)
-		return orderByKind(dedupeByFile(candidates, maxPerFile), kind), total, filtered, nil
+		classifier.applySymbolScoring(candidates, terms)
+		return classifier.orderByKind(dedupeByFile(candidates, maxPerFile), kind), total, filtered, nil
 	}
 
-	andMatchQuery := applyKindQuery(andQuery, kind)
+	andMatchQuery := applyKindQuery(andQuery, kind, classifier)
 	andCandidates, err := rankedCandidates(db, andMatchQuery, window)
 	if err != nil {
 		return nil, 0, 0, err
 	}
 	rawAndCount := len(andCandidates)
 	andCandidates, andFiltered := filterSensitiveCandidates(andCandidates, indexSensitive)
-	applySymbolScoring(andCandidates, terms)
-	andOrdered := orderByKind(dedupeByFile(andCandidates, maxPerFile), kind)
+	classifier.applySymbolScoring(andCandidates, terms)
+	andOrdered := classifier.orderByKind(dedupeByFile(andCandidates, maxPerFile), kind)
 	if len(andOrdered) >= limit {
 		andTotal, err := resolveTotal(db, andMatchQuery, rawAndCount, window)
 		if err != nil {
@@ -306,7 +315,7 @@ func fetchCandidates(db *sqlx.DB, andQuery, orQuery string, multiTerm bool, term
 		return andOrdered, andTotal, andFiltered, nil
 	}
 
-	orMatchQuery := applyKindQuery(orQuery, kind)
+	orMatchQuery := applyKindQuery(orQuery, kind, classifier)
 	orCandidates, err := rankedCandidates(db, orMatchQuery, window)
 	if err != nil {
 		return nil, 0, 0, err
@@ -316,8 +325,8 @@ func fetchCandidates(db *sqlx.DB, andQuery, orQuery string, multiTerm bool, term
 		return nil, 0, 0, err
 	}
 	orCandidates, orFiltered := filterSensitiveCandidates(orCandidates, indexSensitive)
-	applySymbolScoring(orCandidates, terms)
-	orOrdered := orderByKind(dedupeByFile(orCandidates, maxPerFile), kind)
+	classifier.applySymbolScoring(orCandidates, terms)
+	orOrdered := classifier.orderByKind(dedupeByFile(orCandidates, maxPerFile), kind)
 	if len(andOrdered) == 0 {
 		return orOrdered, total, orFiltered, nil
 	}

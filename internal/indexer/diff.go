@@ -194,7 +194,7 @@ func computeDiff(db *sqlx.DB, rootPath string, opts IndexOptions) (*Diff, error)
 			return nil
 		}
 
-		if ok, reason := filesystem.IsIndexableFileName(entry.Name(), opts.IndexSensitive); !ok {
+		if ok, reason := filesystem.IsIndexableFileNameWithRules(entry.Name(), opts.IndexSensitive, opts.CustomExtensions, opts.CustomExactNames); !ok {
 			diff.recordSkip(reason)
 			return nil
 		}
