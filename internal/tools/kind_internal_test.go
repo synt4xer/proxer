@@ -147,3 +147,51 @@ func TestDocsExtensionsRoundTrip(t *testing.T) {
 	}
 	assert.Equal(t, 7, docCount, "expected .md, .mdx, .txt, .rst, .adoc, .org, .tex in KindDocs")
 }
+
+func TestPathClassifierCustomRules(t *testing.T) {
+	classifier := pathClassifier{
+		customExts: map[string]config.FileKind{
+			".notes": config.KindDocs,
+			".md":    config.KindCode,
+			".dsl":   config.KindCode,
+		},
+		customNames: map[string]config.FileKind{
+			"OWNERS":   config.KindDocs,
+			"Justfile": config.KindCode,
+		},
+	}
+
+	assert.Equal(t, kindDocs, classifier.classify("docs/OWNERS"))
+	assert.Equal(t, kindCode, classifier.classify("Justfile"))
+	assert.Equal(t, kindDocs, classifier.classify("notes/todo.notes"))
+	assert.Equal(t, kindCode, classifier.classify("README.md"))
+	assert.Equal(t, kindCode, classifier.classify("rules/app.dsl"))
+	assert.Equal(t, kindTest, classifier.classify("rules/app.test.dsl"))
+
+	customNameTestClassifier := pathClassifier{
+		customNames: map[string]config.FileKind{
+			"app.test.custom": config.KindCode,
+		},
+	}
+	assert.Equal(t, kindTest, customNameTestClassifier.classify("pkg/app.test.custom"))
+
+	expr := classifier.docsMatchExpr()
+	assert.Contains(t, expr, "filepath:notes")
+	assert.Contains(t, expr, "filepath:OWNERS")
+	assert.Contains(t, expr, "filepath:txt")
+	assert.NotContains(t, expr, "filepath:md)")
+	assert.NotContains(t, expr, "filepath:md ")
+	assert.Contains(t, classifier.restrictToDocs("foo"), " AND ")
+	assert.Contains(t, classifier.excludeDocs("foo"), " NOT ")
+
+	parts := classifier.partitionByKind([]domain.SearchResultDB{
+		{Filepath: "docs/OWNERS"},
+		{Filepath: "rules/app.dsl"},
+		{Filepath: "rules/app.test.dsl"},
+		{Filepath: "go.sum"},
+	})
+	assert.Len(t, parts[kindDocs], 1)
+	assert.Len(t, parts[kindCode], 1)
+	assert.Len(t, parts[kindTest], 1)
+	assert.Len(t, parts[kindAssets], 1)
+}
