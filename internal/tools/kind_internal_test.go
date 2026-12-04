@@ -24,6 +24,19 @@ func TestClassifyPath(t *testing.T) {
 		{path: "tests/test_auth.py", expected: kindTest},
 		{path: "tests/auth_test.py", expected: kindTest},
 		{path: "spec/auth_spec.rb", expected: kindTest},
+		{path: "src/test/java/AuthServiceTest.java", expected: kindTest},
+		{path: "AuthServiceIT.java", expected: kindTest},
+		{path: "AuthServiceTests.cs", expected: kindTest},
+		{path: "auth_test.cpp", expected: kindTest},
+		{path: "test_auth.c", expected: kindTest},
+		{path: "AuthTest.php", expected: kindTest},
+		{path: "AuthTests.swift", expected: kindTest},
+		{path: "auth_test.exs", expected: kindTest},
+		{path: "auth_test.dart", expected: kindTest},
+		{path: "AuthSpec.scala", expected: kindTest},
+		{path: "tests/integration.rs", expected: kindTest},
+		// Non-test Java file ending in it.java must stay kindCode.
+		{path: "src/main/java/Audit.java", expected: kindCode},
 		{path: "PLAN.md", expected: kindDocs},
 		{path: "docs/notes.mdx", expected: kindDocs},
 		{path: "NOTES.TXT", expected: kindDocs},
@@ -54,6 +67,7 @@ func TestParseKind(t *testing.T) {
 		"all":    kindAll,
 		"ALL":    kindAll,
 		"code":   kindCode,
+		"test":   kindTest,
 		" docs ": kindDocs,
 	} {
 		kind, err := parseKind(value)

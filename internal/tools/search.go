@@ -128,6 +128,11 @@ type SearchOptions struct {
 	Limit            int
 	Kind             string
 	MaxPerFile       int
+	PathPrefix       string
+	Glob             string
+	Lang             string
+	Mode             string
+	IgnoreCase       bool
 }
 
 // PerformSearch answers a keyword query from the index. Unless the caller opts
@@ -135,11 +140,26 @@ type SearchOptions struct {
 // that wrote a file is otherwise invisible to proxer and the stale answer is
 // indistinguishable from "no match".
 func PerformSearch(db *sqlx.DB, root, keyword string, opts SearchOptions) (domain.SearchResponse, error) {
-	// The kind is validated before the refresh so a typo costs a parse, not a
-	// walk over the tree.
+	// Validate filters before refreshing so a typo costs a parse, not a walk.
 	kind, err := parseKind(opts.Kind)
 	if err != nil {
 		return domain.SearchResponse{}, err
+	}
+	filter, err := buildPathFilter(opts.PathPrefix, opts.Glob, opts.Lang)
+	if err != nil {
+		return domain.SearchResponse{}, err
+	}
+	mode, err := parseSearchMode(opts.Mode)
+	if err != nil {
+		return domain.SearchResponse{}, err
+	}
+
+	classifier := pathClassifier{
+		customExts:  opts.CustomExtensions,
+		customNames: opts.CustomExactNames,
+	}
+	if mode != searchModeFTS {
+		return performExactSearch(root, keyword, mode, kind, filter, classifier, opts)
 	}
 
 	response := domain.SearchResponse{
@@ -198,12 +218,8 @@ func PerformSearch(db *sqlx.DB, root, keyword string, opts SearchOptions) (domai
 	maxPerFile := clampMaxPerFile(opts.MaxPerFile)
 	window := candidateWindow(limit)
 
-	classifier := pathClassifier{
-		customExts:  opts.CustomExtensions,
-		customNames: opts.CustomExactNames,
-	}
 	terms := searchTerms(keyword)
-	candidates, total, filteredSensitive, err := fetchCandidates(db, andQuery, orQuery, multiTerm, terms, kind, limit, maxPerFile, window, opts.IndexSensitive, classifier)
+	candidates, total, filteredSensitive, saturated, err := fetchCandidates(db, andQuery, orQuery, multiTerm, terms, kind, filter, limit, maxPerFile, window, opts.IndexSensitive, classifier)
 	if err != nil {
 		return domain.SearchResponse{}, err
 	}
@@ -215,10 +231,10 @@ func PerformSearch(db *sqlx.DB, root, keyword string, opts SearchOptions) (domai
 	// file, so a full window can hold no code at all. Ask once more with
 	// documentation excluded; on a tree where the kinds are interleaved the
 	// ordinary query already answered and this costs nothing.
-	if kind == kindAll && total >= window {
+	if kind == kindAll && !filter.hasPostFilter(kind) && total >= window {
 		parts := classifier.partitionByKind(eligible)
 		if len(parts[kindCode]) == 0 && len(parts[kindTest]) == 0 {
-			hidden, err := rankedCandidates(db, classifier.excludeDocs(orQuery), window)
+			hidden, err := rankedCandidates(db, classifier.excludeDocs(orQuery), filter.prefix, window)
 			if err != nil {
 				return domain.SearchResponse{}, err
 			}
@@ -241,7 +257,7 @@ func PerformSearch(db *sqlx.DB, root, keyword string, opts SearchOptions) (domai
 	// A window that was cut short may hide files, and a slice that was capped
 	// hides some it already found. Either way the caller is not seeing the
 	// whole match, and truncated is the field that says so.
-	response.Truncated = len(eligible) > limit || total > window
+	response.Truncated = len(eligible) > limit || total > window || saturated
 	if len(eligible) > limit {
 		eligible = eligible[:limit]
 	}
@@ -254,6 +270,15 @@ func PerformSearch(db *sqlx.DB, root, keyword string, opts SearchOptions) (domai
 	for _, r := range eligible {
 		match := matchPart(terms, r.Filepath, r.Content)
 		hitLine, snippet := locateHitAndBuildSnippet(r.Content, r.StartLine, terms, match)
+		var role, symbol string
+		if match != "path" {
+			k := classifier.classify(r.Filepath)
+			if k == kindCode || k == kindTest {
+				role, symbol = classifyHitRole(r.Content, r.StartLine, hitLine, match)
+			} else {
+				role = roleRef
+			}
+		}
 		response.Results = append(response.Results, domain.SearchResultJSON{
 			Root:     root,
 			Filepath: r.Filepath,
@@ -261,6 +286,8 @@ func PerformSearch(db *sqlx.DB, root, keyword string, opts SearchOptions) (domai
 			Line:     hitLine,
 			Snippet:  snippet,
 			Match:    match,
+			Role:     role,
+			Symbol:   symbol,
 			Hash:     hashes[r.Filepath],
 		})
 	}
@@ -270,7 +297,7 @@ func PerformSearch(db *sqlx.DB, root, keyword string, opts SearchOptions) (domai
 
 func applyKindQuery(matchQuery string, kind fileKind, classifier pathClassifier) string {
 	switch kind {
-	case kindCode:
+	case kindCode, kindTest:
 		return classifier.excludeDocs(matchQuery)
 	case kindDocs:
 		return classifier.restrictToDocs(matchQuery)
@@ -279,56 +306,87 @@ func applyKindQuery(matchQuery string, kind fileKind, classifier pathClassifier)
 	}
 }
 
+func fetchWindowForFilter(window int, filter pathFilter, kind fileKind) int {
+	if filter.hasPostFilter(kind) {
+		return maxCandidateWindow * 5
+	}
+	return window
+}
+
 // fetchCandidates runs AND-first for multi-term queries so co-occurring matches
 // rank first without single-token noise flooding, falling back to OR only when
 // AND returns fewer unique files than limit.
-func fetchCandidates(db *sqlx.DB, andQuery, orQuery string, multiTerm bool, terms []string, kind fileKind, limit, maxPerFile, window int, indexSensitive bool, classifier pathClassifier) ([]domain.SearchResultDB, int, int, error) {
+func fetchCandidates(db *sqlx.DB, andQuery, orQuery string, multiTerm bool, terms []string, kind fileKind, filter pathFilter, limit, maxPerFile, window int, indexSensitive bool, classifier pathClassifier) ([]domain.SearchResultDB, int, int, bool, error) {
+	fetchWin := fetchWindowForFilter(window, filter, kind)
+	postFiltered := filter.hasPostFilter(kind)
+
+	process := func(raw []domain.SearchResultDB) ([]domain.SearchResultDB, int, int) {
+		rawCount := len(raw)
+		filtered, sensFiltered := filterSensitiveCandidates(raw, indexSensitive)
+		filtered = filter.filterCandidates(filtered)
+		if kind != kindAll {
+			filtered = classifier.filterKind(filtered, kind)
+		}
+		matchedCount := len(filtered)
+		classifier.applySymbolScoring(filtered, terms)
+		ordered := classifier.orderByKind(dedupeByFile(filtered, maxPerFile), kind)
+		_ = rawCount
+		return ordered, matchedCount, sensFiltered
+	}
+
 	if !multiTerm {
 		matchQuery := applyKindQuery(orQuery, kind, classifier)
-		candidates, err := rankedCandidates(db, matchQuery, window)
+		raw, err := rankedCandidates(db, matchQuery, filter.prefix, fetchWin)
 		if err != nil {
-			return nil, 0, 0, err
+			return nil, 0, 0, false, err
 		}
-		total, err := resolveTotal(db, matchQuery, len(candidates), window)
+		ordered, matchedCount, filtered := process(raw)
+		if postFiltered {
+			return ordered, matchedCount, filtered, len(raw) >= fetchWin, nil
+		}
+		total, err := resolveTotal(db, matchQuery, filter.prefix, len(raw), fetchWin)
 		if err != nil {
-			return nil, 0, 0, err
+			return nil, 0, 0, false, err
 		}
-		candidates, filtered := filterSensitiveCandidates(candidates, indexSensitive)
-		classifier.applySymbolScoring(candidates, terms)
-		return classifier.orderByKind(dedupeByFile(candidates, maxPerFile), kind), total, filtered, nil
+		return ordered, total, filtered, false, nil
 	}
 
 	andMatchQuery := applyKindQuery(andQuery, kind, classifier)
-	andCandidates, err := rankedCandidates(db, andMatchQuery, window)
+	rawAnd, err := rankedCandidates(db, andMatchQuery, filter.prefix, fetchWin)
 	if err != nil {
-		return nil, 0, 0, err
+		return nil, 0, 0, false, err
 	}
-	rawAndCount := len(andCandidates)
-	andCandidates, andFiltered := filterSensitiveCandidates(andCandidates, indexSensitive)
-	classifier.applySymbolScoring(andCandidates, terms)
-	andOrdered := classifier.orderByKind(dedupeByFile(andCandidates, maxPerFile), kind)
+	andOrdered, andMatchedCount, andFiltered := process(rawAnd)
 	if len(andOrdered) >= limit {
-		andTotal, err := resolveTotal(db, andMatchQuery, rawAndCount, window)
-		if err != nil {
-			return nil, 0, 0, err
+		if postFiltered {
+			return andOrdered, andMatchedCount, andFiltered, len(rawAnd) >= fetchWin, nil
 		}
-		return andOrdered, andTotal, andFiltered, nil
+		andTotal, err := resolveTotal(db, andMatchQuery, filter.prefix, len(rawAnd), fetchWin)
+		if err != nil {
+			return nil, 0, 0, false, err
+		}
+		return andOrdered, andTotal, andFiltered, false, nil
 	}
 
 	orMatchQuery := applyKindQuery(orQuery, kind, classifier)
-	orCandidates, err := rankedCandidates(db, orMatchQuery, window)
+	rawOr, err := rankedCandidates(db, orMatchQuery, filter.prefix, fetchWin)
 	if err != nil {
-		return nil, 0, 0, err
+		return nil, 0, 0, false, err
 	}
-	total, err := resolveTotal(db, orMatchQuery, len(orCandidates), window)
-	if err != nil {
-		return nil, 0, 0, err
+	orOrdered, orMatchedCount, orFiltered := process(rawOr)
+	var total int
+	var saturated bool
+	if postFiltered {
+		total = orMatchedCount
+		saturated = len(rawOr) >= fetchWin
+	} else {
+		total, err = resolveTotal(db, orMatchQuery, filter.prefix, len(rawOr), fetchWin)
+		if err != nil {
+			return nil, 0, 0, false, err
+		}
 	}
-	orCandidates, orFiltered := filterSensitiveCandidates(orCandidates, indexSensitive)
-	classifier.applySymbolScoring(orCandidates, terms)
-	orOrdered := classifier.orderByKind(dedupeByFile(orCandidates, maxPerFile), kind)
 	if len(andOrdered) == 0 {
-		return orOrdered, total, orFiltered, nil
+		return orOrdered, total, orFiltered, saturated, nil
 	}
 
 	kept := make(map[string][]domain.SearchResultDB, len(andOrdered))
@@ -344,15 +402,27 @@ func fetchCandidates(db *sqlx.DB, andQuery, orQuery string, multiTerm bool, term
 		kept[r.Filepath] = append(kept[r.Filepath], r)
 		merged = append(merged, r)
 	}
-	return merged, total, orFiltered, nil
+	return merged, total, orFiltered, saturated, nil
 }
 
-func resolveTotal(db *sqlx.DB, matchQuery string, rawCount, window int) (int, error) {
+func pathSQLClause(prefix string) (string, []any) {
+	if prefix == "" {
+		return "", nil
+	}
+	escaped := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(prefix)
+	return ` AND (filepath = ? OR filepath LIKE ? ESCAPE '\')`, []any{prefix, escaped + "/%"}
+}
+
+func resolveTotal(db *sqlx.DB, matchQuery, pathPrefix string, rawCount, window int) (int, error) {
 	if rawCount < window {
 		return rawCount, nil
 	}
+	clause, prefixArgs := pathSQLClause(pathPrefix)
+	args := make([]any, 0, 1+len(prefixArgs))
+	args = append(args, matchQuery)
+	args = append(args, prefixArgs...)
 	var total int
-	if err := db.Get(&total, `SELECT count(*) FROM chunk_search WHERE chunk_search MATCH ?`, matchQuery); err != nil {
+	if err := db.Get(&total, `SELECT count(*) FROM chunk_search WHERE chunk_search MATCH ?`+clause, args...); err != nil {
 		return 0, fmt.Errorf("SQLite count error: %w", err)
 	}
 	return total, nil
@@ -379,12 +449,13 @@ func filterSensitiveCandidates(candidates []domain.SearchResultDB, indexSensitiv
 // materializing content and snippet() across the full match set.
 // chunk_search columns are (id, filepath, start_line, end_line, content, tails),
 // which is why pathWeight sits second.
-func rankedCandidates(db *sqlx.DB, matchQuery string, window int) ([]domain.SearchResultDB, error) {
+func rankedCandidates(db *sqlx.DB, matchQuery, pathPrefix string, window int) ([]domain.SearchResultDB, error) {
+	clause, prefixArgs := pathSQLClause(pathPrefix)
 	query := fmt.Sprintf(`
 		WITH top AS (
 			SELECT rowid, bm25(chunk_search, 0, %d, 0, 0, 1, 0.5) AS score
 			FROM chunk_search
-			WHERE chunk_search MATCH ?
+			WHERE chunk_search MATCH ?%s
 			ORDER BY score
 			LIMIT ?
 		)
@@ -392,10 +463,15 @@ func rankedCandidates(db *sqlx.DB, matchQuery string, window int) ([]domain.Sear
 		FROM top
 		JOIN chunk_search c ON c.rowid = top.rowid
 		ORDER BY top.score
-	`, pathWeight)
+	`, pathWeight, clause)
+
+	args := make([]any, 0, 2+len(prefixArgs))
+	args = append(args, matchQuery)
+	args = append(args, prefixArgs...)
+	args = append(args, window)
 
 	var results []domain.SearchResultDB
-	if err := db.Select(&results, query, matchQuery, window); err != nil {
+	if err := db.Select(&results, query, args...); err != nil {
 		return nil, fmt.Errorf("SQLite query error: %w", err)
 	}
 	return results, nil
