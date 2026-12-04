@@ -78,3 +78,34 @@ func TestResolveToolProfile(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "invalid tool profile")
 }
+
+func TestNormalizeAndMatchesLanguage(t *testing.T) {
+	cases := map[string]string{
+		"":       "",
+		"go":     "go",
+		"golang": "go",
+		"ts":     "typescript",
+		"TSX":    "typescript",
+		"py":     "python",
+		"rs":     "rust",
+		"c++":    "cpp",
+		"c#":     "csharp",
+		"md":     "markdown",
+		"tf":     "hcl",
+		"sh":     "shell",
+	}
+	for input, want := range cases {
+		got, ok := config.NormalizeLanguage(input)
+		assert.True(t, ok, "input %q", input)
+		assert.Equal(t, want, got, "input %q", input)
+	}
+
+	_, ok := config.NormalizeLanguage("brainfuck")
+	assert.False(t, ok)
+
+	assert.True(t, config.MatchesLanguage("main.go", ""))
+	assert.True(t, config.MatchesLanguage("main.go", "go"))
+	assert.True(t, config.MatchesLanguage("app.tsx", "typescript"))
+	assert.False(t, config.MatchesLanguage("app.py", "go"))
+	assert.False(t, config.MatchesLanguage("unknown.bin", "go"))
+}
