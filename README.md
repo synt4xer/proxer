@@ -3,7 +3,7 @@
 [![codecov](https://codecov.io/gh/synt4xer/proxer/graph/badge.svg)](https://codecov.io/gh/synt4xer/proxer)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-**Bounded-payload code search, targeted read, and hash-guarded edit for AI coding agents.**
+**Local-first, bounded-payload code discovery and retrieval for AI coding agents** (with opt-in hash-guarded `edit` for minimal harnesses).
 
 Single static Go binary (CGO-free SQLite FTS5) · CLI, [Agent Skill](https://agentskills.io/specification), and MCP stdio server.
 
@@ -24,10 +24,14 @@ Measured `[CLI end-to-end]` on the reproducible **8,000-file / 72,000-chunk Go f
 | **Read 143.6 KB single-line file** (lines 1–5) | **4.3 KB** · **9.4 ms** (4,096-char line cap + SHA-256 `hash`) | — | **143.6 KB** (`sed` 4.2 ms, `python3` 27.6 ms) |
 | **Edit 6-line function** (`--hash` + single-file reindex) | **19.6 ms** (atomic write + hash guard + reindex) | — | **4.1 ms** (`sed -i`) / **27.0 ms** (`python3`, blind overwrite) |
 
-### When to Use Built-in Harness Tools vs. Proxer
+### Where Proxer Fits: Proxer + LSP + Native Harness Tools
 
-- **Use built-in `Grep` / `Glob` / `Read`** for one-off queries on an unindexed repo (avoids the initial ~5.4 s index build on 72k chunks), regex/glob sweeps, or known <5-hit exact symbols.
-- **Use Proxer** for warm multi-term / `camelCase` ranked discovery (`code` → `test` → `docs` → `assets`), strictly bounded reads (4,096-char line cap + 64 KB response cap), and hash-guarded atomic edits that keep the index fresh.
+Proxer focuses on **discovery and bounded retrieval**, complementing LSP and native harness tools rather than replacing them:
+
+- **Proxer (Discovery & Retrieval):** Warm multi-term / `camelCase` FTS5 search (`code` → `test` → `docs` → `assets`), bounded reads (4,096-char line cap + 64 KB response cap), structural orientation, and file discovery.
+- **LSP (Semantic Precision):** Type-aware go-to-definition, find-all-references, compiler diagnostics, and semantic rename—fed with Proxer's `filepath:line` / `filepath:line:col` results.
+- **Native Harness Tools (Mutations & Execution):** Use native `Edit`/`MultiEdit`/`apply_patch`, file creation/deletion, and shell/Git tools when available. Reserve Proxer's hash-guarded `edit` (and the `--tools=full` MCP profile) for minimal harnesses without reliable native edit tools.
+- **Built-in `Grep` / `Glob` / `Read`:** Still handy for one-off queries on an unindexed repo (avoids the initial ~5.4 s index build on 72k chunks) or regex/glob sweeps.
 
 Full benchmark tables, trade-offs, and reproduction script: [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
 
@@ -106,7 +110,7 @@ For SHA-256 checksum verification, MCP-only directory installs, and macOS Gateke
 
 1. **Search** — Locate up to 5 distinct files (`-n` up to 50) ranked production code first, with auto-refresh and `total` / `truncated` metadata.
 2. **Read** — Fetch exact line ranges (`-s`..`-e`, optional `--numbered`) with whole-file SHA-256 `hash` and safe truncation caps.
-3. **Edit** — Replace a line range (`-s`..`-e`) or exact anchor block (`--old`) from stdin with `--hash` protection; Proxer reindexes **only that file**.
+3. **Hand Off or Edit** — Pass `filepath:line` to LSP for semantic queries or apply changes with native harness edit tools; on minimal harnesses without reliable native edit tools, use Proxer's `--hash`-guarded `edit` (reindexes **only that file**).
 
 **macOS & Linux (`bash`/`zsh`):**
 
