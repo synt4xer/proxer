@@ -476,3 +476,41 @@ func TestCLIReadNumberedAndAnchorEdit(t *testing.T) {
 	assert.NotEmpty(t, unmarshalJSON[string](t, editObj["hash"]))
 	assert.NotEqual(t, searchHash, unmarshalJSON[string](t, editObj["hash"]))
 }
+
+func TestCLISearchMaxPerFileAndCustomExtensions(t *testing.T) {
+	root := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(root, config.ConfigFile), []byte(`{
+		"extensions": {".myext": "code", ".notes": "docs"},
+		"exact_names": {"MyBuildfile": "code"}
+	}`), 0o644))
+
+	// Build a file spanning >120 lines so two non-overlapping chunks match "targetToken".
+	var sb strings.Builder
+	sb.WriteString("func firstTarget() { targetToken() }\n")
+	for i := 0; i < 120; i++ {
+		sb.WriteString("func fillerLine() {}\n")
+	}
+	sb.WriteString("func secondTarget() { targetToken() }\n")
+	require.NoError(t, os.WriteFile(filepath.Join(root, "multi.myext"), []byte(sb.String()), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(root, "guide.notes"), []byte("targetToken documentation note\n"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(root, "MyBuildfile"), []byte("build: targetToken\n"), 0o644))
+
+	code, stdout, stderr := runCLI([]string{"--root", root, "search", "-k", "targetToken", "--kind", "code", "--max-per-file", "2", "-n", "10"}, "")
+	searchObj := decodeSingleLineJSON(t, code, stdout, stderr)
+	results := unmarshalJSON[[]map[string]jsontext.Value](t, searchObj["results"])
+
+	var myextHits int
+	var sawBuildfile bool
+	for _, r := range results {
+		fp := unmarshalJSON[string](t, r["filepath"])
+		assert.NotEqual(t, "guide.notes", fp, "--kind code must exclude custom docs extension")
+		if fp == "multi.myext" {
+			myextHits++
+		}
+		if fp == "MyBuildfile" {
+			sawBuildfile = true
+		}
+	}
+	assert.Equal(t, 2, myextHits, "--max-per-file 2 must return 2 non-overlapping chunks from multi.myext")
+	assert.True(t, sawBuildfile, "custom exact_names must be indexed and searchable")
+}
