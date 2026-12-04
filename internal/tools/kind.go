@@ -202,10 +202,6 @@ func (c pathClassifier) excludeDocs(matchQuery string) string {
 	return "(" + matchQuery + ") NOT " + c.docsMatchExpr()
 }
 
-func partitionByKind(candidates []domain.SearchResultDB) [4][]domain.SearchResultDB {
-	return (pathClassifier{}).partitionByKind(candidates)
-}
-
 func (c pathClassifier) partitionByKind(candidates []domain.SearchResultDB) [4][]domain.SearchResultDB {
 	var groups [4][]domain.SearchResultDB
 	for _, candidate := range candidates {
