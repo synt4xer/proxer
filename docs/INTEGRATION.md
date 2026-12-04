@@ -4,7 +4,7 @@ Proxer integrates with coding agent harnesses in two ways:
 1. **Agent Skill (CLI)** — installed into a **project** skill directory (`.agents/skills/proxer/`) or a **harness** skill directory (`~/.agents/skills/proxer/`, `~/.claude/skills/proxer/`, `~/.cursor/skills/proxer/`, etc.), with `SKILL.md` at the skill root and the binary at `scripts/proxer` (`scripts/proxer.exe` on Windows).
 2. **MCP Server (`proxer mcp`)** — exposes `index`, `search`, `read`, `edit`, and `status` over stdio JSON-RPC, running either the installed project/harness skill binary or a binary placed in your harness's MCP directory.
 
-Both surfaces share the same indexing engine, path confinement, and pre-search refresh behavior.
+Both surfaces share the same indexing engine, path confinement, and pre-search refresh behavior. Proxer serves as the **discovery and bounded retrieval layer** alongside **LSP** (type-aware navigation, diagnostics, and semantic rename) and **native harness edit tools** (file mutations and execution). Proxer's `edit` tool is intended for minimal harnesses without reliable native edit tools (selectable via `--tools=full`).
 
 ---
 
@@ -286,8 +286,9 @@ pi mcp add -l proxer -- "$HOME/.agents/skills/proxer/scripts/proxer" mcp --root 
 
 ### Prompting Tips for Harnesses
 
+- **Respect layer boundaries:** Route codebase search, bounded reads, structural orientation, and file discovery to Proxer; feed Proxer's `filepath:line` results into LSP for type-aware go-to-definition, find-all-references, diagnostics, and semantic rename; prefer native harness edit tools when available.
+- **Minimal harnesses:** When native edit tools are unavailable or unreliable, enable Proxer's `edit` (`--tools=full` MCP profile) and always pass the `hash` from `read` (or `search`) into `edit` so concurrent writes fail safely instead of overwriting unseen changes.
 - Treat `search` results as bounded entry points (`total` and `truncated` tell the model when more matches exist).
-- Always pass the `hash` from `read` (or `search`) into `edit` so concurrent writes fail safely instead of overwriting unseen changes.
 - Use `read` with `numbered: true` before line-range edits, or use `edit`'s `old_content` anchor mode when exact line numbers aren't needed.
 
 ---

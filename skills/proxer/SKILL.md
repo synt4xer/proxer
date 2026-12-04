@@ -1,6 +1,6 @@
 ---
 name: proxer
-description: Search, read, and edit a local codebase via a SQLite FTS5 index. Use when locating code by keyword instead of dumping grep output, reading bounded line ranges, or making hash-guarded edits without rewriting whole files. Available as a CLI binary and as an MCP stdio server exposing index, search, read, edit, and status.
+description: Search and read a local codebase via a SQLite FTS5 index with bounded JSON payloads. Use Proxer for codebase search, bounded reading, structural orientation, and file discovery; pair with LSP for semantic precision and native harness edit tools for mutations (or use Proxer's hash-guarded edit on minimal harnesses). Available as a CLI binary and an MCP stdio server.
 ---
 
 # Proxer
@@ -28,17 +28,18 @@ Global flags:
 - `--root <path>` — project root (precedence: `--root` → `PROXER_ROOT` → cwd). Relative `-f` paths resolve against this root.
 - `--db <path>` — explicit SQLite index path (precedence: `--db` → `PROXER_DB` → project `.proxer.db` or harness `<skillDir>/database/<repo>-<hash12>.db`).
 
-## When to use Proxer
+## Tool Routing: Proxer + LSP + Native Tools
 
-- **Use `search`** when the file is unknown or a query may match many files (returns bounded, ranked chunks instead of dumping every line).
-- **Use `read` + `edit`** for targeted line-range reads and hash-guarded atomic edits.
-- **Use `grep` / direct read** when the file path is already known or you need regex or file-glob matching.
+- **Use Proxer** for codebase search (unknown files, multi-term or `camelCase` queries), bounded line-range reads (4,096-char line cap, 64 KB response cap), structural orientation, and file discovery.
+- **Use LSP** for type-aware go-to-definition, find-all-references, compiler diagnostics, and semantic rename (fed with Proxer's `filepath:line`).
+- **Use native harness edit tools** (`Edit`/`MultiEdit`/`apply_patch`) when available. Use Proxer's hash-guarded `edit` (and the `--tools=full` MCP profile) only on minimal harnesses without reliable native edit tools.
+- **Use `grep` / direct read** when the exact file path is already known or you need regex/glob sweeps on an unindexed repo.
 
 ## Core workflow
 
 1. **`search`** to locate relevant files and chunks (auto-refreshes the index first).
-2. **`read`** the target line range (add `-n`/`numbered: true` when you need exact line numbers) and note the full-file SHA-256 `hash`.
-3. **`edit`** the range or anchor block with `--hash` / `hash`; Proxer writes atomically and reindexes only that file.
+2. **`read`** the target line range (add `-n`/`numbered: true` when you need exact line numbers) and note `filepath:line` and the full-file SHA-256 `hash`.
+3. **Hand off or `edit`** — pass `filepath:line` to LSP for semantic queries or use native harness edit tools; on minimal harnesses without reliable native edit tools, run Proxer's `edit` with `--hash` / `hash` to write atomically and reindex only that file.
 
 ## Commands
 

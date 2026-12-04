@@ -1,6 +1,6 @@
 # CLI & Configuration Reference
 
-Reference for Proxer's installation, root/database resolution, CLI commands, JSON schemas, `.proxer.json`, and limitations. For Agent Skill and MCP server setup, see [INTEGRATION.md](INTEGRATION.md).
+Reference for Proxer's installation, root/database resolution, CLI commands, JSON schemas, `.proxer.json`, and limitations. Proxer acts as the local **discovery and bounded retrieval** layer alongside **LSP** (semantic precision) and **native harness edit tools** (mutations; Proxer's `edit` and `--tools=full` MCP profile target minimal harnesses). For Agent Skill and MCP server setup, see [INTEGRATION.md](INTEGRATION.md).
 
 ---
 
@@ -186,8 +186,8 @@ Environment variables:
 - **No regex or globs:** `search` uses FTS5 token-prefix + `camelCase` tail indexing, not regex.
 - **Stat-gated refresh:** Same-size writes within the same filesystem mtime tick are skipped until another change occurs.
 - **Indexed allowlist:** Files outside `config.AllowedExtensions` / `config.AllowedExactNames` or >1 MB are not searchable (`read` and `edit` still work on them).
-- **Existing files only:** `edit` modifies existing files; creating/deleting files is out of scope.
-- **Not a semantic analyzer:** Pair with an LSP (`gopls`, `tsserver`, `rust-analyzer`) for type checking and call graphs.
+- **Existing files only:** `edit` modifies existing files; creating/deleting files is out of scope. Prefer native harness edit tools when available, and reserve Proxer's `edit` (and `--tools=full` MCP profile) for minimal harnesses without reliable native edit tools.
+- **Not a semantic analyzer:** Pair with an LSP (`gopls`, `tsserver`, `pyright`, `rust-analyzer`) for type checking, go-to-definition, find-all-references, diagnostics, and semantic rename—feeding it Proxer's `filepath:line` results.
 
 ---
 
