@@ -43,6 +43,11 @@ func PerformReadWithOptions(root, path string, startLine, endLine int, opts Read
 		return domain.ReadResultJSON{}, fmt.Errorf("failed to open file: %w", err)
 	}
 
+	return readDataWithOptions(root, path, data, startLine, endLine, opts)
+}
+
+func readDataWithOptions(root, path string, data []byte, startLine, endLine int, opts ReadOptions) (domain.ReadResultJSON, error) {
+
 	reqStart := startLine
 	if reqStart < 1 {
 		reqStart = 1
