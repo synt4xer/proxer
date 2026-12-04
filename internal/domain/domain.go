@@ -69,7 +69,19 @@ type SearchResultJSON struct {
 	Line     int    `json:"line,omitempty,omitzero"`
 	Snippet  string `json:"snippet"`
 	Match    string `json:"match"`
+	Role     string `json:"role,omitempty"`
+	Symbol   string `json:"symbol,omitempty"`
 	Hash     string `json:"hash,omitempty"`
+}
+
+type FilesResponse struct {
+	Root        string   `json:"root"`
+	Stale       bool     `json:"stale,omitempty,omitzero"`
+	StaleReason string   `json:"stale_reason,omitempty"`
+	Total       int      `json:"total"`
+	Truncated   bool     `json:"truncated"`
+	IgnoredDirs int      `json:"ignored_dirs,omitempty,omitzero"`
+	Files       []string `json:"files"`
 }
 
 type ReadResultJSON struct {

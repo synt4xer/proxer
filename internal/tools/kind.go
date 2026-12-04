@@ -108,18 +108,44 @@ func classifyPathWithRules(filePath string, customExts, customNames map[string]c
 // isTestPath reports whether a non-asset, non-doc file is a test file so that
 // production definitions lead before test call sites.
 func isTestPath(filePath, lowerBase string) bool {
-	if strings.HasSuffix(lowerBase, "_test.go") ||
-		strings.HasSuffix(lowerBase, "_test.py") ||
-		strings.HasSuffix(lowerBase, "_test.rs") ||
-		strings.HasSuffix(lowerBase, "_spec.rb") ||
-		(strings.HasPrefix(lowerBase, "test_") && strings.HasSuffix(lowerBase, ".py")) {
+	rawBase := filepath.Base(filePath)
+	switch {
+	case strings.HasSuffix(lowerBase, "_test.go"),
+		strings.HasSuffix(lowerBase, "_test.py"),
+		strings.HasSuffix(lowerBase, "_test.rs"),
+		strings.HasSuffix(lowerBase, "_test.c"),
+		strings.HasSuffix(lowerBase, "_test.cc"),
+		strings.HasSuffix(lowerBase, "_test.cpp"),
+		strings.HasSuffix(lowerBase, "_test.exs"),
+		strings.HasSuffix(lowerBase, "_test.dart"),
+		strings.HasSuffix(lowerBase, "_spec.rb"),
+		strings.HasSuffix(lowerBase, "test.java"),
+		strings.HasSuffix(lowerBase, "tests.java"),
+		strings.HasSuffix(rawBase, "IT.java"),
+		strings.HasSuffix(lowerBase, "test.kt"),
+		strings.HasSuffix(lowerBase, "tests.kt"),
+		strings.HasSuffix(lowerBase, "test.cs"),
+		strings.HasSuffix(lowerBase, "tests.cs"),
+		strings.HasSuffix(lowerBase, "test.php"),
+		strings.HasSuffix(lowerBase, "test.swift"),
+		strings.HasSuffix(lowerBase, "tests.swift"),
+		strings.HasSuffix(lowerBase, "spec.scala"),
+		strings.HasSuffix(lowerBase, "suite.scala"),
+		strings.HasPrefix(lowerBase, "test_") && (strings.HasSuffix(lowerBase, ".py") ||
+			strings.HasSuffix(lowerBase, ".c") ||
+			strings.HasSuffix(lowerBase, ".cc") ||
+			strings.HasSuffix(lowerBase, ".cpp")):
 		return true
 	}
 	if strings.Contains(lowerBase, ".test.") || strings.Contains(lowerBase, ".spec.") {
 		return true
 	}
 	slashPath := "/" + filepath.ToSlash(strings.ToLower(filePath))
-	return strings.Contains(slashPath, "/__tests__/")
+	return strings.Contains(slashPath, "/__tests__/") ||
+		strings.Contains(slashPath, "/src/test/") ||
+		strings.Contains(slashPath, "/test/") ||
+		strings.Contains(slashPath, "/tests/") ||
+		strings.Contains(slashPath, "/spec/")
 }
 
 // parseKind turns a caller's --kind value into a filter. An empty value is the
@@ -130,10 +156,12 @@ func parseKind(value string) (fileKind, error) {
 		return kindAll, nil
 	case "code":
 		return kindCode, nil
+	case "test":
+		return kindTest, nil
 	case "docs":
 		return kindDocs, nil
 	default:
-		return kindAll, fmt.Errorf("invalid kind %q: expected code, docs, or all", value)
+		return kindAll, fmt.Errorf("invalid kind %q: expected code, test, docs, or all", value)
 	}
 }
 
@@ -267,14 +295,84 @@ func (c pathClassifier) filterKind(candidates []domain.SearchResultDB, kind file
 }
 
 var (
-	importLineRe = regexp.MustCompile(`^\s*(?:import\b|from\s+\S+\s+import\b|require\(|use\s+|#include\b)`)
-	defLineRe    = regexp.MustCompile(`^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?(?:func|def|class|type|interface|struct|fn|impl|fun|object|protocol|enum|const|let|var)\b`)
+	importBlockStartRe = regexp.MustCompile(`^\s*(?:import|use\s+.*|from\s+\S+\s+import)\s*[({]\s*$`)
+	importLineRe       = regexp.MustCompile(`^\s*(?:import\b|from\s+\S+\s+import\b|export\s+.*\s+from\b|require(?:_relative|_once)?[\s(]|#?(?:include|import)(?:_once)?[\s<"(]|use\s+|using\s+|alias\s+|extern\s+crate\b|source\s+)`)
+	defLineRe          = regexp.MustCompile(`^\s*(?:(?:pub(?:\([^)]*\))?|public|private|protected|internal|static|abstract|override|final|sealed|virtual|inline|constexpr|extern|export|default|async|suspend|unsafe|const|readonly)\s+)*(?:func|function|fn|def|defp|defmacro|defmodule|fun|sub|proc|class|struct|interface|trait|protocol|enum|union|record|type|typedef|object|module|namespace|data|newtype|impl|val|let|var|const)\b`)
+	sqlDefLineRe       = regexp.MustCompile(`(?i)^\s*create\s+(?:or\s+replace\s+)?(?:unique\s+)?(?:table|view|index|function|procedure)\b`)
+	hclDefLineRe       = regexp.MustCompile(`^\s*(?:resource|data|module)\s+"`)
+	goMethodSymRe      = regexp.MustCompile(`^\s*func\s*\([^)]*\)\s*([A-Za-z_][A-Za-z0-9_]*)`)
+	defSymIdentRe      = regexp.MustCompile(`^(?:func|function|fn|def|defp|defmacro|defmodule|fun|sub|proc|class|struct|interface|trait|protocol|enum|union|record|type|typedef|object|module|namespace|data|newtype|impl|val|let|var|const)\s+([A-Za-z_][A-Za-z0-9_.]*)`)
+	sqlSymIdentRe      = regexp.MustCompile(`(?i)^\s*create\s+(?:or\s+replace\s+)?(?:unique\s+)?(?:table|view|index|function|procedure)\s+(?:if\s+not\s+exists\s+)?([A-Za-z_][A-Za-z0-9_.]*)`)
+	hclSymIdentRe      = regexp.MustCompile(`^\s*(?:resource|data|module)\s+"[^"]*"(?:\s+"([^"]*)")?`)
+	modifierPrefixRe   = regexp.MustCompile(`^\s*(?:(?:pub(?:\([^)]*\))?|public|private|protected|internal|static|abstract|override|final|sealed|virtual|inline|constexpr|extern|export|default|async|suspend|unsafe|const|readonly)\s+)*`)
 )
 
 const (
 	importDemoteFactor = 0.65
 	defBoostFactor     = 1.35
+
+	roleDef    = "def"
+	roleImport = "import"
+	roleRef    = "ref"
 )
+
+func classifyCodeLine(line string, inImportBlock bool) (role string, nextInImportBlock bool) {
+	if inImportBlock {
+		if strings.ContainsAny(line, ")}") {
+			return roleImport, false
+		}
+		return roleImport, true
+	}
+	if importBlockStartRe.MatchString(line) {
+		return roleImport, true
+	}
+	if importLineRe.MatchString(line) {
+		return roleImport, false
+	}
+	if defLineRe.MatchString(line) || sqlDefLineRe.MatchString(line) || hclDefLineRe.MatchString(line) {
+		return roleDef, false
+	}
+	return roleRef, false
+}
+
+func extractSymbolFromDefLine(line string) string {
+	if m := goMethodSymRe.FindStringSubmatch(line); len(m) == 2 {
+		return m[1]
+	}
+	if m := sqlSymIdentRe.FindStringSubmatch(line); len(m) == 2 {
+		return m[1]
+	}
+	if m := hclSymIdentRe.FindStringSubmatch(line); len(m) >= 2 && m[1] != "" {
+		return m[1]
+	}
+	stripped := modifierPrefixRe.ReplaceAllString(line, "")
+	if m := defSymIdentRe.FindStringSubmatch(stripped); len(m) == 2 {
+		return m[1]
+	}
+	return ""
+}
+
+// classifyHitRole returns the hit line's semantic role ("def", "import", or
+// "ref") and optional declared symbol name. Path-only hits omit both.
+func classifyHitRole(content string, startLine, hitLine int, match string) (string, string) {
+	if match == "path" || hitLine <= 0 || hitLine < startLine {
+		return "", ""
+	}
+	inImportBlock := false
+	lineNum := startLine
+	for line := range strings.SplitSeq(content, "\n") {
+		role, nextBlock := classifyCodeLine(line, inImportBlock)
+		if lineNum == hitLine {
+			if role == roleDef {
+				return roleDef, extractSymbolFromDefLine(line)
+			}
+			return role, ""
+		}
+		inImportBlock = nextBlock
+		lineNum++
+	}
+	return roleRef, ""
+}
 
 // applySymbolScoring adjusts negative BM25 scores in-place for code and test
 // chunks so declarations outrank import blocks before per-file deduplication.
@@ -300,14 +398,18 @@ func (c pathClassifier) applySymbolScoring(candidates []domain.SearchResultDB, t
 		matchedLines := 0
 		importLines := 0
 		hasDef := false
+		inImportBlock := false
 		for line := range strings.SplitSeq(candidates[i].Content, "\n") {
+			role, nextBlock := classifyCodeLine(line, inImportBlock)
+			inImportBlock = nextBlock
 			if firstTermRuneIndex(line, lowerTerms) < 0 {
 				continue
 			}
 			matchedLines++
-			if importLineRe.MatchString(line) {
+			switch role {
+			case roleImport:
 				importLines++
-			} else if defLineRe.MatchString(line) {
+			case roleDef:
 				hasDef = true
 			}
 		}
