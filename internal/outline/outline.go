@@ -12,7 +12,7 @@ const (
 	EngineGoAST      = "go/ast"
 	EngineStructured = "structured"
 	EngineHeuristic  = "heuristic"
-	EngineTreeSitter = "treesitter-wasm"
+	EngineTreeSitter = "tree-sitter"
 )
 
 // Symbol describes a single structural declaration or section in a source file.
@@ -52,6 +52,9 @@ func Extract(path string, content []byte) (Result, error) {
 	case "json":
 		return (jsonExtractor{}).Extract(path, content)
 	default:
+		if tsLang, ok := treeSitterLanguage(path, lang); ok {
+			return (treeSitterExtractor{language: lang, grammar: tsLang}).Extract(path, content)
+		}
 		return (heuristicExtractor{language: lang}).Extract(path, content)
 	}
 }
