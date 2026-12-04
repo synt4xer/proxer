@@ -254,3 +254,89 @@ func IsIndentSensitive(baseName string) bool {
 	spec, ok := LookupFileSpec(baseName)
 	return ok && spec.IndentSensitive
 }
+
+var canonicalLanguages = buildCanonicalLanguages()
+
+var languageAliases = map[string]string{
+	"adoc":          "asciidoc",
+	"bash":          "shell",
+	"c#":            "csharp",
+	"c++":           "cpp",
+	"clj":           "clojure",
+	"cs":            "csharp",
+	"cxx":           "cpp",
+	"docker":        "dockerfile",
+	"elisp":         "lisp",
+	"erl":           "erlang",
+	"ex":            "elixir",
+	"exs":           "elixir",
+	"f#":            "fsharp",
+	"fish":          "shell",
+	"fs":            "fsharp",
+	"golang":        "go",
+	"gql":           "graphql",
+	"hs":            "haskell",
+	"js":            "javascript",
+	"jsx":           "javascript",
+	"kt":            "kotlin",
+	"make":          "makefile",
+	"md":            "markdown",
+	"ml":            "ocaml",
+	"objective-c":   "objc",
+	"objective-c++": "objcpp",
+	"pl":            "perl",
+	"proto":         "protobuf",
+	"ps1":           "powershell",
+	"pwsh":          "powershell",
+	"py":            "python",
+	"rb":            "ruby",
+	"rs":            "rust",
+	"sh":            "shell",
+	"sol":           "solidity",
+	"sv":            "systemverilog",
+	"terraform":     "hcl",
+	"tex":           "latex",
+	"tf":            "hcl",
+	"ts":            "typescript",
+	"tsx":           "typescript",
+	"yml":           "yaml",
+	"zsh":           "shell",
+}
+
+func buildCanonicalLanguages() map[string]struct{} {
+	langs := make(map[string]struct{}, len(ExtensionSpecs))
+	for _, spec := range ExtensionSpecs {
+		langs[spec.Language] = struct{}{}
+	}
+	for _, spec := range ExactNameSpecs {
+		langs[spec.Language] = struct{}{}
+	}
+	return langs
+}
+
+// NormalizeLanguage resolves a language name or common alias (e.g. "ts" ->
+// "typescript", "py" -> "python") to its canonical registry name. An empty
+// string returns ("", true).
+func NormalizeLanguage(lang string) (string, bool) {
+	norm := strings.ToLower(strings.TrimSpace(lang))
+	if norm == "" {
+		return "", true
+	}
+	if _, ok := canonicalLanguages[norm]; ok {
+		return norm, true
+	}
+	if canonical, ok := languageAliases[norm]; ok {
+		return canonical, true
+	}
+	return "", false
+}
+
+// MatchesLanguage reports whether baseName belongs to canonicalLang (as
+// returned by NormalizeLanguage). An empty canonicalLang matches everything.
+func MatchesLanguage(baseName, canonicalLang string) bool {
+	if canonicalLang == "" {
+		return true
+	}
+	spec, ok := LookupFileSpec(baseName)
+	return ok && spec.Language == canonicalLang
+}
