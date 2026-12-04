@@ -78,12 +78,20 @@ func AuthMiddleware() {}
 	assert.Contains(t, err.Error(), "Token.Validate")
 	assert.Contains(t, err.Error(), "Session.Validate")
 
-	// Heuristic file propagates approximate: true
+	// Tree-sitter file reports approximate: false
 	pyRead, err := PerformReadSymbol(root, "auth.py", "AuthService.login", ReadOptions{})
 	require.NoError(t, err)
-	assert.True(t, pyRead.Approximate)
+	assert.False(t, pyRead.Approximate)
 	assert.Equal(t, 2, pyRead.StartLine)
 	assert.Equal(t, 3, pyRead.EndLine)
+
+	// Heuristic file propagates approximate: true
+	sqlFile := "CREATE TABLE users (\n    id INT PRIMARY KEY\n);\n"
+	require.NoError(t, os.WriteFile(filepath.Join(root, "schema.sql"), []byte(sqlFile), 0644))
+	sqlRead, err := PerformReadSymbol(root, "schema.sql", "users", ReadOptions{})
+	require.NoError(t, err)
+	assert.True(t, sqlRead.Approximate)
+	assert.Equal(t, 1, sqlRead.StartLine)
 
 	// Not found / empty symbol / missing file / outside root
 	_, err = PerformReadSymbol(root, "auth.go", "DoesNotExist", ReadOptions{})

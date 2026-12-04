@@ -343,7 +343,7 @@ $$ LANGUAGE plpgsql;
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			res, err := Extract(tc.path, []byte(tc.src))
+			res, err := (heuristicExtractor{language: DetectLanguage(tc.path)}).Extract(tc.path, []byte(tc.src))
 			require.NoError(t, err)
 			assert.Equal(t, EngineHeuristic, res.Engine)
 			assert.True(t, res.Approximate)

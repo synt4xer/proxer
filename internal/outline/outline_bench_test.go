@@ -25,6 +25,15 @@ func make1000LineTS() []byte {
 	return []byte(sb.String())
 }
 
+func make1000LinePython() []byte {
+	var sb strings.Builder
+	sb.WriteString("class Service:\n")
+	for i := 0; i < 250; i++ {
+		fmt.Fprintf(&sb, "    def method_%03d(self, x):\n        # comment\n        return x + %d\n\n", i, i)
+	}
+	return []byte(sb.String())
+}
+
 func BenchmarkOutlineGo1000Lines(b *testing.B) {
 	data := make1000LineGo()
 	b.ResetTimer()
@@ -40,6 +49,16 @@ func BenchmarkOutlineTS1000Lines(b *testing.B) {
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		if _, err := Extract("bench.ts", data); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func BenchmarkOutlinePython1000Lines(b *testing.B) {
+	data := make1000LinePython()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if _, err := Extract("bench.py", data); err != nil {
 			b.Fatal(err)
 		}
 	}
