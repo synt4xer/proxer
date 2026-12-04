@@ -208,15 +208,28 @@ func newRootCommand(state *cliState) *cobra.Command {
 	var filepathFlag string
 	var startLine, endLine int
 	var numbered bool
+	var readSymbol string
 	readCmd := &cobra.Command{
 		Use:   "read",
-		Short: "Read specific lines from a file",
+		Short: "Read specific lines or a symbol from a file",
 		Annotations: map[string]string{
 			skipDBAnnotation: "true",
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if filepathFlag == "" {
 				return errors.New("filepath cannot be empty")
+			}
+			if cmd.Flags().Changed("symbol") {
+				if cmd.Flags().Changed("start") || cmd.Flags().Changed("end") {
+					return errors.New("--symbol cannot be combined with --start or --end")
+				}
+				result, err := tools.PerformReadSymbol(state.root, filepathFlag, readSymbol, tools.ReadOptions{
+					Numbered: numbered,
+				})
+				if err != nil {
+					return err
+				}
+				return writeJSON(cmd.OutOrStdout(), result)
 			}
 
 			result, err := tools.PerformReadWithOptions(state.root, filepathFlag, startLine, endLine, tools.ReadOptions{
@@ -232,7 +245,29 @@ func newRootCommand(state *cliState) *cobra.Command {
 	readCmd.Flags().IntVarP(&startLine, "start", "s", 1, "Start line")
 	readCmd.Flags().IntVarP(&endLine, "end", "e", 60, "End line")
 	readCmd.Flags().BoolVarP(&numbered, "numbered", "n", false, "Prefix each line with its 1-based line number and a tab")
+	readCmd.Flags().StringVar(&readSymbol, "symbol", "", "Bare or qualified symbol name to read (mutually exclusive with --start/--end)")
 	readCmd.MarkFlagRequired("filepath")
+
+	var outlineFilepath string
+	outlineCmd := &cobra.Command{
+		Use:   "outline",
+		Short: "Extract structural symbol outline from a file",
+		Annotations: map[string]string{
+			skipDBAnnotation: "true",
+		},
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if outlineFilepath == "" {
+				return errors.New("filepath cannot be empty")
+			}
+			result, err := tools.PerformOutline(state.root, outlineFilepath)
+			if err != nil {
+				return err
+			}
+			return writeJSON(cmd.OutOrStdout(), result)
+		},
+	}
+	outlineCmd.Flags().StringVarP(&outlineFilepath, "filepath", "f", "", "Path to the file (required)")
+	outlineCmd.MarkFlagRequired("filepath")
 
 	var editFilepath string
 	var editStart, editEnd int
@@ -340,7 +375,7 @@ func newRootCommand(state *cliState) *cobra.Command {
 	filesCmd.Flags().IntVar(&filesMaxDepth, "max-depth", 0, "Maximum directory depth (0 for unlimited)")
 	filesCmd.Flags().IntVarP(&filesLimit, "limit", "n", 100, "Maximum number of file paths to return (1 to 1000)")
 
-	rootCmd.AddCommand(indexCmd, searchCmd, filesCmd, readCmd, editCmd, statusCmd, newMCPCommand(state))
+	rootCmd.AddCommand(indexCmd, searchCmd, filesCmd, outlineCmd, readCmd, editCmd, statusCmd, newMCPCommand(state))
 	rootCmd.SilenceUsage = true
 	rootCmd.SilenceErrors = true
 

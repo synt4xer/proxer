@@ -535,3 +535,38 @@ func TestCLIFilesAndScopedExactSearch(t *testing.T) {
 	require.Len(t, results, 2)
 	assert.Equal(t, "pkg/auth.go", unmarshalJSON[string](t, results[0]["filepath"]))
 }
+
+func TestCLIOutlineAndReadSymbol(t *testing.T) {
+	root := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(root, "pkg"), 0o755))
+	src := "package pkg\n\ntype Token struct{}\nfunc (t *Token) Validate() bool { return true }\n\ntype Session struct{}\nfunc (s *Session) Validate() bool { return false }\n\nfunc Helper() {}\n"
+	require.NoError(t, os.WriteFile(filepath.Join(root, "pkg", "auth.go"), []byte(src), 0o644))
+
+	// outline works with zero DB in root.
+	code, stdout, stderr := runCLI([]string{"--root", root, "outline", "-f", "pkg/auth.go"}, "")
+	outObj := decodeSingleLineJSON(t, code, stdout, stderr)
+	assert.Equal(t, "go", unmarshalJSON[string](t, outObj["language"]))
+	assert.Equal(t, "go/ast", unmarshalJSON[string](t, outObj["engine"]))
+	_, dbErr := os.Stat(filepath.Join(root, config.DBFile))
+	assert.True(t, os.IsNotExist(dbErr), "outline must not create a SQLite database")
+
+	// read --symbol
+	code, stdout, stderr = runCLI([]string{"--root", root, "read", "-f", "pkg/auth.go", "--symbol", "Token.Validate", "-n"}, "")
+	readObj := decodeSingleLineJSON(t, code, stdout, stderr)
+	assert.Contains(t, unmarshalJSON[string](t, readObj["content"]), "4\tfunc (t *Token) Validate()")
+
+	// --symbol + --start is rejected
+	code, _, stderr = runCLI([]string{"--root", root, "read", "-f", "pkg/auth.go", "--symbol", "Helper", "-s", "1"}, "")
+	assert.Equal(t, 1, code)
+	assert.Contains(t, stderr, "--symbol cannot be combined")
+
+	// ambiguous symbol exits 1 with candidates
+	code, _, stderr = runCLI([]string{"--root", root, "read", "-f", "pkg/auth.go", "--symbol", "Validate"}, "")
+	assert.Equal(t, 1, code)
+	assert.Contains(t, stderr, "ambiguous symbol")
+	assert.Contains(t, stderr, "Token.Validate")
+
+	// outline missing file exits 1
+	code, _, _ = runCLI([]string{"--root", root, "outline", "-f", "missing.go"}, "")
+	assert.Equal(t, 1, code)
+}

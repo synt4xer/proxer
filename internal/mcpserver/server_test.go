@@ -92,7 +92,7 @@ func TestServerDefaultRetrievalProfileAndPayloadBudget(t *testing.T) {
 	for _, toolName := range []string{"index", "search", "files", "read", "status"} {
 		assert.Contains(t, initRes.Instructions, toolName)
 	}
-	assert.Contains(t, initRes.Instructions, "five retrieval tools")
+	assert.Contains(t, initRes.Instructions, "six retrieval tools")
 	assert.NotContains(t, initRes.Instructions, "edit")
 
 	list, err := cs.ListTools(context.Background(), nil)
@@ -104,15 +104,16 @@ func TestServerDefaultRetrievalProfileAndPayloadBudget(t *testing.T) {
 		names = append(names, tool.Name)
 		byName[tool.Name] = tool
 	}
-	assert.ElementsMatch(t, []string{"index", "search", "files", "read", "status"}, names)
+	assert.ElementsMatch(t, []string{"index", "search", "files", "outline", "read", "status"}, names)
 	assert.NotContains(t, byName, "edit", "default retrieval profile must omit edit")
 	assert.Contains(t, byName["search"].Description, "hashes")
 	assert.Contains(t, byName["read"].Description, "64 KB")
+	assert.Contains(t, byName["outline"].Description, "64 KB")
 	assert.Contains(t, byName["status"].Description, "metadata")
 
 	encoded, err := json.Marshal(list.Tools)
 	require.NoError(t, err)
-	assert.Less(t, len(encoded), 8000, "tightened retrieval tools/list payload should stay compact")
+	assert.Less(t, len(encoded), 9500, "tightened retrieval tools/list payload should stay compact")
 }
 
 func TestServerFullProfileExposesEditAndMetadata(t *testing.T) {
@@ -120,10 +121,10 @@ func TestServerFullProfileExposesEditAndMetadata(t *testing.T) {
 
 	initRes := cs.InitializeResult()
 	require.NotNil(t, initRes)
-	for _, toolName := range []string{"index", "search", "files", "read", "edit", "status"} {
+	for _, toolName := range []string{"index", "search", "files", "outline", "read", "edit", "status"} {
 		assert.Contains(t, initRes.Instructions, toolName)
 	}
-	assert.Contains(t, initRes.Instructions, "six tools")
+	assert.Contains(t, initRes.Instructions, "seven tools")
 
 	list, err := cs.ListTools(context.Background(), nil)
 	require.NoError(t, err)
@@ -134,13 +135,13 @@ func TestServerFullProfileExposesEditAndMetadata(t *testing.T) {
 		names = append(names, tool.Name)
 		byName[tool.Name] = tool
 	}
-	assert.ElementsMatch(t, []string{"index", "search", "files", "read", "edit", "status"}, names)
+	assert.ElementsMatch(t, []string{"index", "search", "files", "outline", "read", "edit", "status"}, names)
 	assert.Contains(t, byName["edit"].Description, "old_content")
 	assert.Contains(t, byName["edit"].Description, "SHA-256")
 
 	encoded, err := json.Marshal(list.Tools)
 	require.NoError(t, err)
-	assert.Less(t, len(encoded), 9500, "tightened full tools/list payload should stay compact")
+	assert.Less(t, len(encoded), 11000, "tightened full tools/list payload should stay compact")
 }
 
 func TestServerWorkflow(t *testing.T) {
@@ -389,4 +390,31 @@ func TestServerRunStopsCleanlyOnContextCancel(t *testing.T) {
 	cancel()
 	_ = cs.Close()
 	assert.NoError(t, <-errCh)
+}
+
+func TestServerOutlineAndReadSymbol(t *testing.T) {
+	cs, _ := newTestSessionWithProfile(t, config.ToolProfileRetrieval)
+
+	outRes := callTool(t, cs, "outline", map[string]any{"filepath": "main.go"})
+	require.False(t, outRes.IsError)
+	var out domain.OutlineResultJSON
+	require.NoError(t, json.Unmarshal([]byte(resultText(t, outRes)), &out))
+	assert.Equal(t, "go", out.Language)
+	assert.Equal(t, "go/ast", out.Engine)
+	require.NotEmpty(t, out.Symbols)
+
+	badOut := callTool(t, cs, "outline", map[string]any{"filepath": "missing.go"})
+	assert.True(t, badOut.IsError)
+
+	symRes := callTool(t, cs, "read", map[string]any{"filepath": "main.go", "symbol": "ProcessData", "numbered": true})
+	require.False(t, symRes.IsError)
+	var readOut domain.ReadResultJSON
+	require.NoError(t, json.Unmarshal([]byte(resultText(t, symRes)), &readOut))
+	assert.Contains(t, readOut.Content, "func ProcessData()")
+
+	conflictRes := callTool(t, cs, "read", map[string]any{"filepath": "main.go", "symbol": "ProcessData", "start": 1})
+	assert.True(t, conflictRes.IsError)
+
+	missingSymRes := callTool(t, cs, "read", map[string]any{"filepath": "main.go", "symbol": "NoSuchSymbol"})
+	assert.True(t, missingSymRes.IsError)
 }
