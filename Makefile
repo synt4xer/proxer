@@ -13,7 +13,7 @@ all: clean build
 build:
 	@echo "Building $(APP_NAME) executable (CGO-free)..."
 	@mkdir -p $(BUILD_DIR)
-	CGO_ENABLED=0 go build -o $(BUILD_DIR)/$(APP_NAME) $(MAIN_PATH)
+	CGO_ENABLED=0 go build -ldflags="-s -w" -o $(BUILD_DIR)/$(APP_NAME) $(MAIN_PATH)
 	@echo "Build complete: $(BUILD_DIR)/$(APP_NAME)"
 
 .PHONY: test
