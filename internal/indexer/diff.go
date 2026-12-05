@@ -8,7 +8,10 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/jmoiron/sqlx"
@@ -138,119 +141,308 @@ func isInternalDBFile(rel string) bool {
 	return false
 }
 
+type walkedFile struct {
+	rel     string
+	size    int64
+	mtimeNS int64
+}
+
+type dirTask struct {
+	absPath string
+	relPath string
+	ignore  filesystem.IgnoreState
+}
+
+type walkWorkerResult struct {
+	files           []walkedFile
+	ignoredDirs     int
+	skipped         int
+	skippedByReason *domain.SkippedCounts
+}
+
+func (w *walkWorkerResult) recordSkip(reason filesystem.SkipReason) {
+	if reason == filesystem.SkipNone {
+		return
+	}
+	if w.skippedByReason == nil {
+		w.skippedByReason = &domain.SkippedCounts{}
+	}
+	w.skipped++
+	switch reason {
+	case filesystem.SkipIgnoredFile:
+		w.skippedByReason.IgnoredFiles++
+	case filesystem.SkipExtension:
+		w.skippedByReason.Extension++
+	case filesystem.SkipSensitive:
+		w.skippedByReason.Sensitive++
+	case filesystem.SkipMinified:
+		w.skippedByReason.Minified++
+	case filesystem.SkipSize:
+		w.skippedByReason.Size++
+	}
+}
+
+func isWithinRealRoot(realRoot, target string) bool {
+	rel, err := filepath.Rel(realRoot, target)
+	if err != nil {
+		return false
+	}
+	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+func walkProjectTree(rootPath string, opts IndexOptions) ([]walkWorkerResult, error) {
+	realRoot, err := filepath.EvalSymlinks(rootPath)
+	if err != nil {
+		realRoot = ""
+	}
+
+	matcher := filesystem.NewIgnoreMatcher(rootPath, opts.IgnoredDirs)
+
+	workers := runtime.GOMAXPROCS(0)
+	if workers < 2 {
+		workers = 2
+	} else if workers > 8 {
+		workers = 8
+	}
+
+	var (
+		mu      sync.Mutex
+		cond    = sync.NewCond(&mu)
+		queue   = []dirTask{{absPath: rootPath, relPath: "", ignore: matcher.RootState()}}
+		pending = 1
+		rootErr error
+		aborted bool
+	)
+
+	results := make([]walkWorkerResult, workers)
+	var wg sync.WaitGroup
+	wg.Add(workers)
+
+	for i := 0; i < workers; i++ {
+		go func(workerID int) {
+			defer wg.Done()
+			local := &results[workerID]
+			var subTasks []dirTask
+
+			for {
+				mu.Lock()
+				for len(queue) == 0 && pending > 0 && !aborted {
+					cond.Wait()
+				}
+				if aborted || (len(queue) == 0 && pending == 0) {
+					mu.Unlock()
+					return
+				}
+				if opts.Ctx != nil && opts.Ctx.Err() != nil {
+					aborted = true
+					rootErr = opts.Ctx.Err()
+					cond.Broadcast()
+					mu.Unlock()
+					return
+				}
+				task := queue[len(queue)-1]
+				queue = queue[:len(queue)-1]
+				mu.Unlock()
+
+				entries, err := os.ReadDir(task.absPath)
+				if err != nil {
+					if task.relPath == "" {
+						mu.Lock()
+						rootErr = fmt.Errorf("failed to walk the project root %s: %w", rootPath, err)
+						aborted = true
+						pending--
+						cond.Broadcast()
+						mu.Unlock()
+						return
+					}
+					mu.Lock()
+					pending--
+					if pending == 0 {
+						cond.Broadcast()
+					}
+					mu.Unlock()
+					continue
+				}
+
+				subTasks = subTasks[:0]
+				for _, entry := range entries {
+					name := entry.Name()
+					rel := name
+					if task.relPath != "" {
+						rel = task.relPath + "/" + name
+					}
+					fullPath := filepath.Join(task.absPath, name)
+
+					if entry.IsDir() {
+						if task.ignore.IsDirIgnored(rel, name) {
+							local.ignoredDirs++
+							continue
+						}
+						subTasks = append(subTasks, dirTask{
+							absPath: fullPath,
+							relPath: rel,
+							ignore:  task.ignore.EnterDir(rel),
+						})
+						continue
+					}
+
+					if isInternalDBFile(rel) {
+						continue
+					}
+
+					if task.ignore.IsFileIgnored(rel) {
+						local.recordSkip(filesystem.SkipIgnoredFile)
+						continue
+					}
+
+					if ok, reason := filesystem.IsIndexableFileNameWithRules(name, opts.IndexSensitive, opts.CustomExtensions, opts.CustomExactNames); !ok {
+						local.recordSkip(reason)
+						continue
+					}
+
+					var info fs.FileInfo
+					if entry.Type()&fs.ModeSymlink != 0 {
+						target, lerr := filepath.EvalSymlinks(fullPath)
+						if lerr != nil {
+							continue
+						}
+						if realRoot != "" && !isWithinRealRoot(realRoot, target) {
+							continue
+						}
+						info, err = os.Stat(target)
+						if err != nil || info.IsDir() {
+							continue
+						}
+					} else {
+						info, err = entry.Info()
+						if err != nil {
+							continue
+						}
+					}
+
+					if info.Size() > config.MaxFileSize {
+						local.recordSkip(filesystem.SkipSize)
+						continue
+					}
+
+					local.files = append(local.files, walkedFile{
+						rel:     rel,
+						size:    info.Size(),
+						mtimeNS: info.ModTime().UnixNano(),
+					})
+				}
+
+				mu.Lock()
+				pending += len(subTasks) - 1
+				if len(subTasks) > 0 {
+					queue = append(queue, subTasks...)
+					cond.Broadcast()
+				} else if pending == 0 {
+					cond.Broadcast()
+				}
+				mu.Unlock()
+			}
+		}(i)
+	}
+
+	wg.Wait()
+	if rootErr != nil {
+		return nil, rootErr
+	}
+	return results, nil
+}
+
+func mergeSkippedCounts(dst **domain.SkippedCounts, src *domain.SkippedCounts) {
+	if src == nil {
+		return
+	}
+	if *dst == nil {
+		copied := *src
+		*dst = &copied
+		return
+	}
+	(*dst).IgnoredFiles += src.IgnoredFiles
+	(*dst).Extension += src.Extension
+	(*dst).Sensitive += src.Sensitive
+	(*dst).Minified += src.Minified
+	(*dst).Size += src.Size
+}
+
 // computeDiff walks the tree without opening a write transaction and compares
 // what it finds with the manifest. Reading and hashing happen here, before the
 // lock is taken, so a file that turns out to be unchanged costs a stat and
 // nothing else.
 func computeDiff(db *sqlx.DB, rootPath string, opts IndexOptions) (*Diff, error) {
-	manifest, err := database.Files(db)
-	if err != nil {
-		return nil, err
+	type manifestResult struct {
+		manifest map[string]database.FileRecord
+		err      error
 	}
+	manifestCh := make(chan manifestResult, 1)
+	go func() {
+		m, err := database.Files(db)
+		manifestCh <- manifestResult{manifest: m, err: err}
+	}()
 
-	diff := &Diff{}
-	matcher := filesystem.NewIgnoreMatcher(rootPath, opts.IgnoredDirs)
-
-	walkErr := filepath.WalkDir(rootPath, func(path string, entry fs.DirEntry, err error) error {
-		if err != nil {
-			// The root failing to open is not a per-entry problem: swallowing it
-			// would report an empty tree and make applyDiff drop every row, so a
-			// typo in --root would silently wipe the index.
-			if path == rootPath {
-				return fmt.Errorf("failed to walk the project root %s: %w", rootPath, err)
-			}
-			return nil
-		}
-
-		if entry.IsDir() {
-			// The root itself is never skipped: an ignored directory name such
-			// as ".cache" is legitimate when it is the project being indexed.
-			if path == rootPath {
-				return nil
-			}
-			rel, err := relativePath(rootPath, path)
-			if err != nil {
-				return err
-			}
-			if matcher.IsDirIgnored(rel) {
-				diff.IgnoredDirs++
-				return filepath.SkipDir
-			}
-			matcher.LoadDir(rel)
-			return nil
-		}
-
-		rel, err := relativePath(rootPath, path)
-		if err != nil {
-			return err
-		}
-
-		if isInternalDBFile(rel) {
-			return nil
-		}
-
-		if matcher.IsFileIgnored(rel) {
-			diff.recordSkip(filesystem.SkipIgnoredFile)
-			return nil
-		}
-
-		if ok, reason := filesystem.IsIndexableFileNameWithRules(entry.Name(), opts.IndexSensitive, opts.CustomExtensions, opts.CustomExactNames); !ok {
-			diff.recordSkip(reason)
-			return nil
-		}
-
-		info, err := entry.Info()
-		if err != nil {
-			return nil
-		}
-		if info.Size() > config.MaxFileSize {
-			diff.recordSkip(filesystem.SkipSize)
-			return nil
-		}
-
-		current := database.FileRecord{Path: rel, Size: info.Size(), MTimeNS: info.ModTime().UnixNano()}
-
-		stored, known := manifest[rel]
-		delete(manifest, rel)
-
-		if known && stored.Size == current.Size && stored.MTimeNS == current.MTimeNS {
-			// The cheap gate says the file has not moved since it was indexed.
-			return nil
-		}
-
-		if !known {
-			// A new file needs no hash here: the delta reads it once, when it
-			// stores it.
-			diff.Added = append(diff.Added, current)
-			return nil
-		}
-
-		content, err := os.ReadFile(path)
-		if err != nil {
-			if os.IsNotExist(err) {
-				// The file disappeared mid-walk; treating it as a change lets
-				// the delta drop rows that describe something no longer there.
-				current.Hash = stored.Hash
-				diff.Changed = append(diff.Changed, ChangedFile{Record: current, Removed: true})
-				return nil
-			}
-			// Any other read failure is reported instead of silently keeping a
-			// stale row that the caller would read as current.
-			return fmt.Errorf("failed to read %s: %w", rel, err)
-		}
-
-		current.Hash = ContentHash(content)
-		if current.Hash == stored.Hash {
-			// Same bytes, new timestamp: only the manifest needs updating.
-			diff.Touched = append(diff.Touched, current)
-			return nil
-		}
-
-		diff.Changed = append(diff.Changed, ChangedFile{Record: current, Content: content})
-		return nil
-	})
+	workerResults, walkErr := walkProjectTree(rootPath, opts)
+	mres := <-manifestCh
 	if walkErr != nil {
 		return nil, walkErr
+	}
+	if mres.err != nil {
+		return nil, mres.err
+	}
+
+	manifest := mres.manifest
+	diff := &Diff{}
+
+	for i := range workerResults {
+		wr := &workerResults[i]
+		diff.IgnoredDirs += wr.ignoredDirs
+		diff.Skipped += wr.skipped
+		mergeSkippedCounts(&diff.SkippedByReason, wr.skippedByReason)
+
+		for _, f := range wr.files {
+			current := database.FileRecord{Path: f.rel, Size: f.size, MTimeNS: f.mtimeNS}
+
+			stored, known := manifest[f.rel]
+			delete(manifest, f.rel)
+
+			if known && stored.Size == current.Size && stored.MTimeNS == current.MTimeNS {
+				// The cheap gate says the file has not moved since it was indexed.
+				continue
+			}
+
+			if !known {
+				// A new file needs no hash here: the delta reads it once, when it
+				// stores it.
+				diff.Added = append(diff.Added, current)
+				continue
+			}
+
+			fullPath := filepath.Join(rootPath, filepath.FromSlash(f.rel))
+			content, err := os.ReadFile(fullPath)
+			if err != nil {
+				if os.IsNotExist(err) {
+					// The file disappeared mid-walk; treating it as a change lets
+					// the delta drop rows that describe something no longer there.
+					current.Hash = stored.Hash
+					diff.Changed = append(diff.Changed, ChangedFile{Record: current, Removed: true})
+					continue
+				}
+				// Any other read failure is reported instead of silently keeping a
+				// stale row that the caller would read as current.
+				return nil, fmt.Errorf("failed to read %s: %w", f.rel, err)
+			}
+
+			current.Hash = ContentHash(content)
+			if current.Hash == stored.Hash {
+				// Same bytes, new timestamp: only the manifest needs updating.
+				diff.Touched = append(diff.Touched, current)
+				continue
+			}
+
+			diff.Changed = append(diff.Changed, ChangedFile{Record: current, Content: content})
+		}
 	}
 
 	for rel := range manifest {
