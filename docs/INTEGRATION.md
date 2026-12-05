@@ -2,7 +2,7 @@
 
 Proxer integrates with coding agent harnesses in two ways:
 1. **Agent Skill (CLI)** — installed into a **project** skill directory (`.agents/skills/proxer/`) or a **harness** skill directory (`~/.agents/skills/proxer/`, `~/.claude/skills/proxer/`, `~/.cursor/skills/proxer/`, etc.), with `SKILL.md` at the skill root and the binary at `scripts/proxer` (`scripts/proxer.exe` on Windows).
-2. **MCP Server (`proxer mcp`)** — exposes `index`, `search`, `read`, `edit`, and `status` over stdio JSON-RPC, running either the installed project/harness skill binary or a binary placed in your harness's MCP directory.
+2. **MCP Server (`proxer mcp`)** — exposes 8 retrieval tools by default (`--tools=retrieval`: `index`, `search`, `files`, `outline`, `read`, `batch_read`, `map`, `status`) and optionally `edit` (`--tools=full` or `PROXER_TOOLS=full`) over stdio JSON-RPC, running either the installed project/harness skill binary or a binary placed in your harness's MCP directory.
 
 Both surfaces share the same indexing engine, path confinement, and pre-search refresh behavior. Proxer serves as the **discovery and bounded retrieval layer** alongside **LSP** (type-aware navigation, diagnostics, and semantic rename) and **native harness edit tools** (file mutations and execution). Proxer's `edit` tool is intended for minimal harnesses without reliable native edit tools (selectable via `--tools=full`).
 
@@ -46,7 +46,7 @@ Proxer detects its install location automatically to decide where to store the S
 #### macOS & Linux
 
 ```bash
-VERSION=0.7.2
+VERSION=0.8.0
 OS=$(uname -s | tr '[:upper:]' '[:lower:]')
 ARCH=$(uname -m | sed -e 's/x86_64/amd64/' -e 's/aarch64/arm64/')
 ARCHIVE="proxer_${VERSION}_${OS}_${ARCH}.tar.gz"
@@ -83,7 +83,7 @@ xattr -d com.apple.quarantine "$SKILL_DIR/scripts/proxer"
 #### Windows (PowerShell)
 
 ```powershell
-$Version = "0.7.2"
+$Version = "0.8.0"
 $Arch = if ($env:PROCESSOR_ARCHITECTURE -eq "ARM64") { "arm64" } else { "amd64" }
 $Archive = "proxer_${Version}_windows_${Arch}.zip"
 $BaseUrl = "https://github.com/synt4xer/proxer/releases/download/v$Version"
@@ -123,7 +123,7 @@ If you only want the MCP server binary in a dedicated MCP directory (without `SK
 **macOS & Linux:**
 
 ```bash
-VERSION=0.7.2
+VERSION=0.8.0
 OS=$(uname -s | tr '[:upper:]' '[:lower:]')
 ARCH=$(uname -m | sed -e 's/x86_64/amd64/' -e 's/aarch64/arm64/')
 MCP_DIR="$HOME/.mcp/proxer" # or your harness's MCP servers directory
@@ -136,7 +136,7 @@ chmod +x "$MCP_DIR/proxer"
 **Windows (PowerShell):**
 
 ```powershell
-$Version = "0.7.2"
+$Version = "0.8.0"
 $Arch = if ($env:PROCESSOR_ARCHITECTURE -eq "ARM64") { "arm64" } else { "amd64" }
 $Archive = "proxer_${Version}_windows_${Arch}.zip"
 $McpDir = "$HOME\.mcp\proxer" # or your harness's MCP servers directory
@@ -269,6 +269,7 @@ pi mcp add -l proxer -- "$HOME/.agents/skills/proxer/scripts/proxer" mcp --root 
 
 ### Server Behavior
 
+- **Tool profiles:** Defaults to `--tools=retrieval` (8 tools: `index`, `search`, `files`, `outline`, `read`, `batch_read`, `map`, `status`) so Proxer does not compete with native harness editors. Pass `--tools=full` (or set `PROXER_TOOLS=full`) to also register `edit` (9 tools).
 - **Root & DB routing:** Resolves root via `--root` → `PROXER_ROOT` → working directory. Uses `<root>/.proxer.db` for project-local installs, or `<skillDir>/database/<name>-<hash12>.db` for harness-level and MCP-only installs (override with `--db` or `PROXER_DB`).
 - **Refresh cooldown:** `search` auto-refreshes before querying with a 2-second cooldown (invalidated immediately after `edit`). Set `PROXER_NO_REFRESH=1` in the server environment to force read-only searches.
 - **Read-only fallback:** If the DB is read-only on disk, `proxer mcp` opens it in read-only mode so `search` and `status` still work (marking `search` responses with `"stale": true`).
@@ -279,10 +280,14 @@ pi mcp add -l proxer -- "$HOME/.agents/skills/proxer/scripts/proxer" mcp --root 
 | Tool | Parameters | Key Result Fields |
 | --- | --- | --- |
 | `index` | none | `status`, `refreshed`, `db_size_bytes`, `index_sensitive`, `purge_pending`, `warning` |
-| `search` | `keyword` (required), `limit` (1..50, default 5), `max_per_file` (1..5, default 1), `kind` (`all`\|`code`\|`docs`) | `root`, `indexed_at`, `stale`, `refreshed`, `total`, `truncated`, `results[]` (`root`, `filepath`, `chunk`, `line`, `snippet`, `match`, `hash`) |
-| `read` | `filepath` (required), `start` (default 1), `end` (default 60), `numbered` (default false) | `root`, `filepath`, `start_line`, `end_line`, `total_lines`, `truncated`, `next_start`, `content`, `hash` |
-| `edit` | `filepath` (required), `start`/`end` + `content` (requires `hash`) **or** `old_content` + `content` (+ optional `occurrence`) **or** `edits` (`[{old, new, occurrence?}]`), `hash` (optional for `old_content`/`edits`) | `status`, `message`, `hash`, `edits_applied`, `diff`, `diff_truncated`, `reindex_failed`, `reindex_error` |
-| `status` | `vacuum` (default false) | `root`, `db_path`, `db_size_bytes`, `db_mode`, `schema_version`, `indexed_at`, `files_indexed`, `chunks_indexed`, `install_mode`, `ignore_sources` |
+| `search` | `keyword` (required), `limit` (1..50, default 5), `kind` (`all`\|`code`\|`test`\|`docs`), `max_per_file` (1..5, default 1), `path`, `glob`, `lang`, `mode` (`fts`\|`literal`\|`regex`, default `fts`), `ignore_case` | `root`, `indexed_at`, `stale`, `refreshed`, `total`, `truncated`, `results[]` (`root`, `filepath`, `chunk`, `line`, `snippet`, `match`, `role`, `symbol`, `hash`) |
+| `files` | `path`, `glob`, `lang`, `kind` (`all`\|`code`\|`test`\|`docs`), `max_depth` (0 unlimited), `limit` (1..1000, default 100) | `root`, `total`, `truncated`, `ignored_dirs`, `files[]` |
+| `outline` | `filepath` (required) | `root`, `filepath`, `language`, `total_lines`, `engine`, `approximate`, `partial_parse`, `truncated`, `hash`, `symbols[]` (`name`, `qualified_name`, `kind`, `signature`, `start_line`, `end_line`, `name_line`, `name_column`) |
+| `read` | `filepath` (required), `start` (default 1), `end` (default 60), `numbered` (default false) **or** `symbol` (mutually exclusive with `start`/`end`) | `root`, `filepath`, `start_line`, `end_line`, `total_lines`, `truncated`, `next_start`, `approximate`, `partial_parse`, `content`, `hash` |
+| `batch_read` | `targets` (required array of `{filepath, start_line?, end_line?, numbered?, symbol?}`) | `root`, `truncated`, `total_bytes`, `results[]`, `omitted_targets[]` |
+| `map` | `path`, `glob`, `lang`, `max_bytes` (1..16384, default 4096), `max_depth` (0 unlimited) | `root`, `files_shown`, `files_total`, `truncated`, `ignored_dirs`, `files[]` |
+| `edit` (`--tools=full` only) | `filepath` (required), `start`/`end` + `content` (requires `hash`) **or** `old_content` + `content` (+ optional `occurrence`) **or** `edits` (`[{old, new, occurrence?}]`), `hash` (optional for `old_content`/`edits`) | `status`, `message`, `hash`, `edits_applied`, `diff`, `diff_truncated`, `reindex_failed`, `reindex_error` |
+| `status` | `vacuum` (default false) | `root`, `db_path`, `db_size_bytes`, `db_mode`, `schema_version`, `indexed_at`, `files_indexed`, `chunks_indexed`, `install_mode`, `ignore_sources`, `orphan_databases` |
 
 ### Prompting Tips for Harnesses
 
@@ -297,7 +302,7 @@ pi mcp add -l proxer -- "$HOME/.agents/skills/proxer/scripts/proxer" mcp --root 
 
 | Surface | Verified Flows |
 | --- | --- |
-| CLI (`proxer`) | `index`, `search`, `read` (`--numbered`, 64 KB cap), `edit` (range + `--old` anchor + `--hash`), `status`/`doctor` (`--vacuum`, `--prune`) |
-| MCP stdio (`proxer mcp`) | `index`, `search`, `read`, `edit`, `status`, 2s refresh cooldown, read-only fallback |
+| CLI (`proxer`) | `index`, `search` (`fts`/`literal`/`regex`, `--path`/`--glob`/`--lang`/`--kind`), `files`, `outline`, `read` (`--numbered`, `--symbol`, 64 KB cap), `batch-read`, `map`, `edit` (range + `--old` anchor + `--edits`/`--edits-file` + `--hash`), `status`/`doctor` (`--vacuum`, `--prune`) |
+| MCP stdio (`proxer mcp`) | `--tools=retrieval` (8 tools) and `--tools=full` (9 tools including `edit`), 2s refresh cooldown, read-only fallback |
 | Agent Skill (`SKILL.md`) | Project-local (`.agents/skills/proxer/`) and harness-level (`~/.agents/skills/proxer/`, `~/.claude/skills/proxer/`, etc.) installs via release archive or `make install` |
 | Release Artifacts | CGO-free static cross-builds for `linux`, `darwin`, and `windows` (`amd64` + `arm64`) via GoReleaser |
