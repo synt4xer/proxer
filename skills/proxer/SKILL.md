@@ -91,6 +91,24 @@ Chunks are 60 lines with 15-line overlap. `chunk` is the chunk range; `line` is 
 - Returns `root`, `filepath`, `start_line`, `end_line`, `total_lines`, `truncated`, `next_start` (when more lines remain), `content`, and full-file SHA-256 `hash`.
 - Lines over 4,096 characters are truncated with ` [truncated]`. Responses cap at 64 KB (`truncated: true`, continue from `next_start`).
 
+### `batch-read`
+
+```bash
+./.agents/skills/proxer/scripts/proxer batch-read <<'EOF'
+[{"filepath": "internal/auth.go", "symbol": "AuthMiddleware"}, {"filepath": "internal/repo.go", "start_line": 1, "end_line": 40}]
+EOF
+```
+
+- Reads multiple file ranges or symbols under one shared 64 KB budget (`--targets-file` or `stdin`; MCP `batch_read`). Unread targets are reported in `omitted_targets`.
+
+### `map`
+
+```bash
+./.agents/skills/proxer/scripts/proxer map [--path subdir] [--lang go] [--max-bytes 4096] [--max-depth 3]
+```
+
+- Emits a token-budgeted polyglot repo map (default `4096 B`, ceiling `16384 B`) with ranked files, hashes, and top-level symbol signatures.
+
 ### `edit`
 
 Line-range mode (CLI reads replacement from stdin):
