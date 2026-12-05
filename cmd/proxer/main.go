@@ -1,6 +1,7 @@
 package main
 
 import (
+	json "encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -375,7 +376,77 @@ func newRootCommand(state *cliState) *cobra.Command {
 	filesCmd.Flags().IntVar(&filesMaxDepth, "max-depth", 0, "Maximum directory depth (0 for unlimited)")
 	filesCmd.Flags().IntVarP(&filesLimit, "limit", "n", 100, "Maximum number of file paths to return (1 to 1000)")
 
-	rootCmd.AddCommand(indexCmd, searchCmd, filesCmd, outlineCmd, readCmd, editCmd, statusCmd, newMCPCommand(state))
+	var targetsFile string
+	batchReadCmd := &cobra.Command{
+		Use:   "batch-read",
+		Short: "Read multiple file ranges or symbols under a shared 64 KB budget",
+		Annotations: map[string]string{
+			skipDBAnnotation: "true",
+		},
+		RunE: func(cmd *cobra.Command, args []string) error {
+			var raw []byte
+			var err error
+			if targetsFile != "" && targetsFile != "-" {
+				raw, err = os.ReadFile(targetsFile)
+				if err != nil {
+					return fmt.Errorf("failed to read targets file %q: %w", targetsFile, err)
+				}
+			} else {
+				raw, err = io.ReadAll(cmd.InOrStdin())
+				if err != nil {
+					return fmt.Errorf("failed to read targets from stdin: %w", err)
+				}
+			}
+			var targets []domain.BatchReadTarget
+			if err := json.Unmarshal(raw, &targets); err != nil {
+				return fmt.Errorf("invalid targets JSON: %w", err)
+			}
+			result, err := tools.PerformBatchRead(state.root, targets)
+			if err != nil {
+				return err
+			}
+			return writeJSON(cmd.OutOrStdout(), result)
+		},
+	}
+	batchReadCmd.Flags().StringVar(&targetsFile, "targets-file", "", "Path to JSON file containing ordered targets array (reads stdin when omitted or '-')")
+
+	var mapPath string
+	var mapGlob string
+	var mapLang string
+	var mapMaxBytes int
+	var mapMaxDepth int
+	mapCmd := &cobra.Command{
+		Use:   "map",
+		Short: "Build a token-budgeted polyglot repository map",
+		Annotations: map[string]string{
+			skipDBAnnotation: "true",
+		},
+		RunE: func(cmd *cobra.Command, args []string) error {
+			result, err := tools.PerformMap(state.root, tools.MapOptions{
+				Ctx:              cmd.Context(),
+				IgnoredDirs:      state.cfg.IgnoredDirs,
+				IndexSensitive:   state.cfg.IndexSensitive,
+				CustomExtensions: state.cfg.Extensions,
+				CustomExactNames: state.cfg.ExactNames,
+				PathPrefix:       mapPath,
+				Glob:             mapGlob,
+				Lang:             mapLang,
+				MaxBytes:         mapMaxBytes,
+				MaxDepth:         mapMaxDepth,
+			})
+			if err != nil {
+				return err
+			}
+			return writeJSON(cmd.OutOrStdout(), result)
+		},
+	}
+	mapCmd.Flags().StringVar(&mapPath, "path", "", "Restrict map to a root-relative directory or file prefix")
+	mapCmd.Flags().StringVar(&mapGlob, "glob", "", "Restrict map by path or basename glob (supports **)")
+	mapCmd.Flags().StringVar(&mapLang, "lang", "", "Restrict map to a canonical language or alias (e.g. go, ts, python)")
+	mapCmd.Flags().IntVar(&mapMaxBytes, "max-bytes", config.DefaultMapMaxBytes, "Maximum JSON payload bytes (1 to 16384)")
+	mapCmd.Flags().IntVar(&mapMaxDepth, "max-depth", 0, "Maximum directory depth (0 for unlimited)")
+
+	rootCmd.AddCommand(indexCmd, searchCmd, filesCmd, outlineCmd, readCmd, batchReadCmd, mapCmd, editCmd, statusCmd, newMCPCommand(state))
 	rootCmd.SilenceUsage = true
 	rootCmd.SilenceErrors = true
 

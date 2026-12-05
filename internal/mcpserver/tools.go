@@ -63,12 +63,26 @@ type filesInput struct {
 	Limit    int    `json:"limit,omitempty" jsonschema:"max paths (default 100)"`
 }
 
+type batchReadInput struct {
+	Targets []domain.BatchReadTarget `json:"targets" jsonschema:"ordered list of file ranges or symbols to read"`
+}
+
+type mapInput struct {
+	Path     string `json:"path,omitempty" jsonschema:"root-relative path prefix"`
+	Glob     string `json:"glob,omitempty" jsonschema:"path/basename glob (supports **)"`
+	Lang     string `json:"lang,omitempty" jsonschema:"language filter"`
+	MaxBytes int    `json:"max_bytes,omitempty" jsonschema:"max JSON payload bytes, clamped to 16384 (default 4096)"`
+	MaxDepth int    `json:"max_depth,omitempty" jsonschema:"max directory depth (0 unlimited)"`
+}
+
 func (s *Server) registerTools() {
 	s.addIndexTool()
 	s.addSearchTool()
 	s.addFilesTool()
 	s.addOutlineTool()
 	s.addReadTool()
+	s.addBatchReadTool()
+	s.addMapTool()
 	if s.toolProfile == config.ToolProfileFull {
 		s.addEditTool()
 	}
@@ -249,6 +263,43 @@ func (s *Server) addReadTool() {
 			return nil, domain.ReadResultJSON{}, err
 		}
 		return nil, result, nil
+	})
+}
+
+func (s *Server) addBatchReadTool() {
+	mcp.AddTool(s.mcp, &mcp.Tool{
+		Name:        "batch_read",
+		Description: "Read multiple file ranges or symbols under one shared 64 KB budget, listing omitted targets when capped.",
+	}, func(_ context.Context, _ *mcp.CallToolRequest, in batchReadInput) (*mcp.CallToolResult, domain.BatchReadResultJSON, error) {
+		res, err := tools.PerformBatchRead(s.root, in.Targets)
+		if err != nil {
+			return nil, domain.BatchReadResultJSON{}, err
+		}
+		return nil, res, nil
+	})
+}
+
+func (s *Server) addMapTool() {
+	mcp.AddTool(s.mcp, &mcp.Tool{
+		Name:        "map",
+		Description: "Build a token-budgeted polyglot repository map of ranked files and top-level symbol signatures.",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in mapInput) (*mcp.CallToolResult, domain.MapResultJSON, error) {
+		res, err := tools.PerformMap(s.root, tools.MapOptions{
+			Ctx:              ctx,
+			IgnoredDirs:      s.ignoredDirs,
+			IndexSensitive:   s.indexSensitive,
+			CustomExtensions: s.customExtensions,
+			CustomExactNames: s.customExactNames,
+			PathPrefix:       in.Path,
+			Glob:             in.Glob,
+			Lang:             in.Lang,
+			MaxBytes:         in.MaxBytes,
+			MaxDepth:         in.MaxDepth,
+		})
+		if err != nil {
+			return nil, domain.MapResultJSON{}, err
+		}
+		return nil, res, nil
 	})
 }
 

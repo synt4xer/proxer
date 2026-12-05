@@ -16,9 +16,9 @@ import (
 const defaultRefreshCooldown = 2 * time.Second
 
 const (
-	retrievalInstructions = `proxer indexes a local project and exposes six retrieval tools: index, search, files, outline, read, and status. Paths passed to read and outline are relative to the project root (absolute paths inside the root are accepted; paths outside are rejected). search auto-refreshes the index with a short cooldown.`
+	retrievalInstructions = `proxer indexes a local project and exposes eight retrieval tools: index, search, files, outline, read, batch_read, map, and status. Paths passed to read, batch_read, and outline are relative to the project root (absolute paths inside the root are accepted; paths outside are rejected). search auto-refreshes the index with a short cooldown.`
 
-	fullInstructions = `proxer indexes a local project and exposes seven tools: index, search, files, outline, read, edit, and status. Paths passed to read, outline, and edit are relative to the project root (absolute paths inside the root are accepted; paths outside are rejected). search auto-refreshes the index with a short cooldown; edit updates the file atomically and reindexes it.`
+	fullInstructions = `proxer indexes a local project and exposes nine tools: index, search, files, outline, read, batch_read, map, edit, and status. Paths passed to read, batch_read, outline, and edit are relative to the project root (absolute paths inside the root are accepted; paths outside are rejected). search auto-refreshes the index with a short cooldown; edit updates the file atomically and reindexes it.`
 )
 
 type Options struct {

@@ -570,3 +570,49 @@ func TestCLIOutlineAndReadSymbol(t *testing.T) {
 	code, _, _ = runCLI([]string{"--root", root, "outline", "-f", "missing.go"}, "")
 	assert.Equal(t, 1, code)
 }
+
+func TestCLIBatchReadAndMap(t *testing.T) {
+	root := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(root, "pkg"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(root, "main.go"), []byte("package main\n\nfunc Start() {}\n"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(root, "pkg", "svc.py"), []byte("def handle():\n    return 1\n"), 0o644))
+
+	// batch-read from stdin
+	targetsJSON := `[{"filepath":"main.go","symbol":"Start","numbered":true},{"filepath":"pkg/svc.py","start_line":1,"end_line":2}]`
+	code, stdout, stderr := runCLI([]string{"--root", root, "batch-read"}, targetsJSON)
+	batchObj := decodeSingleLineJSON(t, code, stdout, stderr)
+	assert.False(t, unmarshalJSON[bool](t, batchObj["truncated"]))
+	results := unmarshalJSON[[]map[string]jsontext.Value](t, batchObj["results"])
+	require.Len(t, results, 2)
+	assert.Contains(t, unmarshalJSON[string](t, results[0]["content"]), "3\tfunc Start() {}")
+
+	// batch-read from --targets-file
+	targetsFile := filepath.Join(t.TempDir(), "targets.json")
+	require.NoError(t, os.WriteFile(targetsFile, []byte(`[{"filepath":"main.go","start_line":1,"end_line":1}]`), 0o644))
+	code, stdout, stderr = runCLI([]string{"--root", root, "batch-read", "--targets-file", targetsFile}, "")
+	batchObj2 := decodeSingleLineJSON(t, code, stdout, stderr)
+	assert.Len(t, unmarshalJSON[[]map[string]jsontext.Value](t, batchObj2["results"]), 1)
+
+	// batch-read invalid JSON / missing targets-file
+	code, _, stderr = runCLI([]string{"--root", root, "batch-read"}, "{bad")
+	assert.Equal(t, 1, code)
+	assert.Contains(t, stderr, "invalid targets JSON")
+
+	code, _, _ = runCLI([]string{"--root", root, "batch-read", "--targets-file", filepath.Join(root, "nope.json")}, "")
+	assert.Equal(t, 1, code)
+
+	// map
+	code, stdout, stderr = runCLI([]string{"--root", root, "map", "--max-bytes", "4096"}, "")
+	mapObj := decodeSingleLineJSON(t, code, stdout, stderr)
+	assert.Equal(t, 2, unmarshalJSON[int](t, mapObj["files_total"]))
+	assert.Equal(t, 2, unmarshalJSON[int](t, mapObj["files_shown"]))
+	assert.False(t, unmarshalJSON[bool](t, mapObj["truncated"]))
+
+	// map error
+	code, _, _ = runCLI([]string{"--root", root, "map", "--max-depth", "-1"}, "")
+	assert.Equal(t, 1, code)
+
+	// Zero SQLite DB created by batch-read or map.
+	_, dbErr := os.Stat(filepath.Join(root, config.DBFile))
+	assert.True(t, os.IsNotExist(dbErr))
+}
