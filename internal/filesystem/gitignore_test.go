@@ -167,3 +167,59 @@ func TestIgnoreMatcherHandlesRootRelativePaths(t *testing.T) {
 	assert.True(t, m.MatchIgnoredDirName("vendor"))
 	assert.True(t, m.MatchIgnoredDirName("api.gen.go"))
 }
+
+func TestIgnoreMatcherPolyglotEdgeCasesAndCaseSensitivity(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, ".gitignore"), strings.Join([]string{
+		`\#hashfile.go`,
+		`\!bangfile.go`,
+		`escaped_space\ `,
+		`double_bs\\   `,
+		"*.gen.go",
+		"ignored_dir/",
+	}, "\n"))
+	writeFile(t, filepath.Join(root, "pkg", ".gitignore"), strings.Join([]string{
+		"!important.gen.go",
+		"sub_only/",
+	}, "\n"))
+
+	m := filesystem.NewIgnoreMatcher(root, config.DefaultIgnoredDirs)
+	state := m.RootState()
+
+	// Escaped leading # and ! match literal filenames rather than comment/negation.
+	assert.True(t, m.IsFileIgnored("#hashfile.go"))
+	assert.True(t, m.IsFileIgnored("!bangfile.go"))
+	assert.True(t, state.IsFileIgnored("#hashfile.go"))
+	assert.True(t, state.IsFileIgnored("!bangfile.go"))
+
+	// Escaped trailing space vs unescaped trailing spaces after escaped backslash.
+	assert.True(t, m.IsFileIgnored("escaped_space "))
+	assert.False(t, m.IsFileIgnored("escaped_space"))
+	assert.True(t, m.IsFileIgnored(`double_bs\`))
+
+	// Trailing slash matches directories only, not files with the same name.
+	assert.True(t, state.IsDirIgnored("ignored_dir", "ignored_dir"))
+	assert.False(t, state.IsFileIgnored("ignored_dir"))
+
+	// Nested .gitignore negation overrides root wildcard.
+	pkgState := state.EnterDir("pkg")
+	assert.True(t, pkgState.IsFileIgnored("pkg/generated.gen.go"))
+	assert.False(t, pkgState.IsFileIgnored("pkg/important.gen.go"))
+	assert.True(t, pkgState.IsDirIgnored("pkg/sub_only", "sub_only"))
+	assert.False(t, pkgState.IsFileIgnored("pkg/sub_only"))
+
+	// EnterDir on a directory without .gitignore reuses the parent state.
+	plainState := state.EnterDir("plain")
+	assert.True(t, plainState.IsFileIgnored("plain/drop.gen.go"))
+
+	// Case-insensitive .env variants are treated as sensitive; safe templates remain indexable.
+	assert.True(t, filesystem.IsSensitiveFileName(".ENV"))
+	assert.True(t, filesystem.IsSensitiveFileName(".Env.local"))
+	assert.False(t, filesystem.IsSensitiveFileName(".ENV.EXAMPLE"))
+	ok, reason := filesystem.IsIndexableFileName(".ENV.EXAMPLE", false)
+	assert.True(t, ok)
+	assert.Equal(t, filesystem.SkipNone, reason)
+	ok, reason = filesystem.IsIndexableFileName(".ENV", false)
+	assert.False(t, ok)
+	assert.Equal(t, filesystem.SkipSensitive, reason)
+}

@@ -98,18 +98,17 @@ func IsIndexableDir(p string, info fs.FileInfo, ignoredDirs []string) bool {
 // credentials/secrets denylist. Safe .env templates (.env.example, .env.sample,
 // .env.template) return false.
 func IsSensitiveFileName(baseName string) bool {
-	if _, ok := safeEnvTemplates[baseName]; ok {
+	lower := strings.ToLower(baseName)
+	if _, ok := safeEnvTemplates[lower]; ok {
 		return false
 	}
 
 	// .env family (exact / dot-boundary only so .envoy.yaml, .environment.ts,
 	// and .envision.json are never falsely classified as sensitive).
-	if baseName == ".env" || baseName == ".envrc" ||
-		strings.HasPrefix(baseName, ".env.") || strings.HasSuffix(baseName, ".env") {
+	if lower == ".env" || lower == ".envrc" ||
+		strings.HasPrefix(lower, ".env.") || strings.HasSuffix(lower, ".env") {
 		return true
 	}
-
-	lower := strings.ToLower(baseName)
 
 	if _, ok := sensitiveExactNames[lower]; ok {
 		return true
@@ -152,7 +151,7 @@ func IsIndexableFileName(baseName string, indexSensitive bool) (bool, SkipReason
 // Sensitive-file filtering always runs first so custom rules cannot leak
 // credentials unless indexSensitive is true.
 func IsIndexableFileNameWithRules(baseName string, indexSensitive bool, customExts, customNames map[string]config.FileKind) (bool, SkipReason) {
-	if _, ok := safeEnvTemplates[baseName]; ok {
+	if _, ok := safeEnvTemplates[strings.ToLower(baseName)]; ok {
 		return true, SkipNone
 	}
 
