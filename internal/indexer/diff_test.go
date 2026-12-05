@@ -1,6 +1,7 @@
 package indexer_test
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -476,5 +477,45 @@ func TestIndexProjectTouchedAndSensitiveDiffs(t *testing.T) {
 		res, err = indexer.IndexProjectWithOptions(db, root, indexer.IndexOptions{IndexSensitive: true})
 		require.NoError(t, err)
 		assert.Equal(t, 1, res.Changed)
+	})
+}
+
+func TestComputeDiffSymlinkConfinementAndCancellation(t *testing.T) {
+	t.Run("symlinks escaping root or broken are skipped while internal file symlinks work", func(t *testing.T) {
+		root := t.TempDir()
+		outside := t.TempDir()
+		db := openWorkspaceDB(t, root)
+
+		realFile := filepath.Join(root, "real.go")
+		write(t, realFile, "package app\nfunc RealFunc() {}\n")
+		outsideFile := filepath.Join(outside, "secret.go")
+		write(t, outsideFile, "package secret\nfunc OutsideLeak() {}\n")
+		subDir := filepath.Join(root, "sub")
+		require.NoError(t, os.MkdirAll(subDir, 0o755))
+
+		require.NoError(t, os.Symlink(outsideFile, filepath.Join(root, "escape.go")))
+		require.NoError(t, os.Symlink(realFile, filepath.Join(root, "alias.go")))
+		require.NoError(t, os.Symlink(filepath.Join(root, "missing.go"), filepath.Join(root, "broken.go")))
+		require.NoError(t, os.Symlink(subDir, filepath.Join(root, "linkdir.go")))
+
+		res, err := indexer.IndexProjectWithOptions(db, root, indexer.IndexOptions{})
+		require.NoError(t, err)
+		assert.Equal(t, 2, res.Added, "real.go and internal alias.go should be indexed; escape/broken/dir symlinks skipped")
+
+		var paths []string
+		require.NoError(t, db.Select(&paths, "SELECT filepath FROM indexed_files ORDER BY filepath"))
+		assert.Equal(t, []string{"alias.go", "real.go"}, paths)
+	})
+
+	t.Run("cancelled context aborts parallel walk", func(t *testing.T) {
+		root := t.TempDir()
+		db := openWorkspaceDB(t, root)
+		write(t, filepath.Join(root, "a.go"), "package app\n")
+
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+
+		_, err := indexer.IndexProjectWithOptions(db, root, indexer.IndexOptions{Ctx: ctx})
+		require.ErrorIs(t, err, context.Canceled)
 	})
 }
