@@ -14,7 +14,7 @@ Prefer the `proxer` MCP server when connected — it avoids shell quoting, passe
 - `mcp__proxer__index` — `{}`
 - `mcp__proxer__search` — `{"keyword": "...", "limit": 5, "kind": "all", "max_per_file": 1}` (`limit` 1..50, `kind` `all|code|docs`, `max_per_file` 1..5; 2s refresh cooldown)
 - `mcp__proxer__read` — `{"filepath": "...", "start": 1, "end": 60, "numbered": false}`
-- `mcp__proxer__edit` — `{"filepath": "...", "content": "...", "hash": "..."}` with either `"start"`/`"end"` (line-range mode) or `"old_content"` + optional `"occurrence"` (anchor mode)
+- `mcp__proxer__edit` — `{"filepath": "...", ...}` using `"start"`/`"end"` + `"content"` (requires `"hash"`), `"old_content"` + `"content"` (+ optional `"occurrence"`), or `"edits": [{"old": "...", "new": "...", "occurrence": 0}]`
 - `mcp__proxer__status` — `{"vacuum": false}`
 
 Use the CLI binary when no MCP server is connected or when targeting another root:
@@ -127,11 +127,17 @@ Anchor mode (mutually exclusive with `-s`/`-e`; replaces `--old` verbatim):
 printf '%s' 'return requireSession(next)' | ./.agents/skills/proxer/scripts/proxer edit -f "internal/auth.go" --old "return oldHandler(next)" --hash "<sha256>"
 ```
 
+Multi-edit mode (mutually exclusive with `-s`/`-e` and `--old`; applies all disjoint edits atomically):
+
+```bash
+./.agents/skills/proxer/scripts/proxer edit -f "internal/auth.go" --edits '[{"old":"oldA","new":"newA"},{"old":"oldB","new":"newB"}]'
+```
+
 - Pass `--occurrence N` (1-based) when `--old` matches multiple times; default `0` requires a unique match.
-- Always pass `--hash` (from `read` or `search`) so edits fail instead of overwriting concurrent changes.
-- Line-range mode trims trailing `\r\n` from the replacement (empty stdin leaves one blank line; to insert, include the replaced line plus new text). Anchor mode splices stdin/`content` verbatim.
+- `--hash` is **required** for `-s`/`-e` line-range mode and **optional** (verified when supplied) for `--old` / `--edits` modes.
+- Line-range mode trims trailing `\r\n` from the replacement (empty stdin leaves one blank line; to insert, include the replaced line plus new text). Anchor and multi-edit modes splice verbatim.
 - Refuses edits targeting lines over 4,096 characters or containing ` [truncated]`.
-- Returns `status`, `message`, and updated `hash` (plus `reindex_failed`/`reindex_error` if post-write reindex failed).
+- Returns `status`, `message`, `hash`, `edits_applied`, and a 2 KB-capped `diff` (plus `diff_truncated`, `reindex_failed`, `reindex_error` when applicable).
 
 ### `status` (alias `doctor`)
 

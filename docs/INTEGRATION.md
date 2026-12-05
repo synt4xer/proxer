@@ -281,7 +281,7 @@ pi mcp add -l proxer -- "$HOME/.agents/skills/proxer/scripts/proxer" mcp --root 
 | `index` | none | `status`, `refreshed`, `db_size_bytes`, `index_sensitive`, `purge_pending`, `warning` |
 | `search` | `keyword` (required), `limit` (1..50, default 5), `max_per_file` (1..5, default 1), `kind` (`all`\|`code`\|`docs`) | `root`, `indexed_at`, `stale`, `refreshed`, `total`, `truncated`, `results[]` (`root`, `filepath`, `chunk`, `line`, `snippet`, `match`, `hash`) |
 | `read` | `filepath` (required), `start` (default 1), `end` (default 60), `numbered` (default false) | `root`, `filepath`, `start_line`, `end_line`, `total_lines`, `truncated`, `next_start`, `content`, `hash` |
-| `edit` | `filepath` (required), `content` (required), `start`/`end` **or** `old_content` (+ optional `occurrence`), `hash` (optional) | `status`, `message`, `hash`, `reindex_failed`, `reindex_error` |
+| `edit` | `filepath` (required), `start`/`end` + `content` (requires `hash`) **or** `old_content` + `content` (+ optional `occurrence`) **or** `edits` (`[{old, new, occurrence?}]`), `hash` (optional for `old_content`/`edits`) | `status`, `message`, `hash`, `edits_applied`, `diff`, `diff_truncated`, `reindex_failed`, `reindex_error` |
 | `status` | `vacuum` (default false) | `root`, `db_path`, `db_size_bytes`, `db_mode`, `schema_version`, `indexed_at`, `files_indexed`, `chunks_indexed`, `install_mode`, `ignore_sources` |
 
 ### Prompting Tips for Harnesses
