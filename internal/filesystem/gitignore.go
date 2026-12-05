@@ -73,6 +73,76 @@ func (m *IgnoreMatcher) MatchIgnoredDirName(name string) bool {
 	return false
 }
 
+type ignoreLayer struct {
+	baseLen int
+	rules   []ignoreRule
+}
+
+// IgnoreState holds the immutable gitignore rule chain for a directory during
+// a top-down walk, avoiding per-file map lookups and path normalization.
+type IgnoreState struct {
+	matcher *IgnoreMatcher
+	layers  []ignoreLayer
+}
+
+// RootState returns the initial IgnoreState for the project root.
+func (m *IgnoreMatcher) RootState() IgnoreState {
+	var layers []ignoreLayer
+	if len(m.excludeRules) > 0 {
+		layers = append(layers, ignoreLayer{baseLen: 0, rules: m.excludeRules})
+	}
+	if rootRules := m.dirRules[""]; len(rootRules) > 0 {
+		layers = append(layers, ignoreLayer{baseLen: 0, rules: rootRules})
+	}
+	return IgnoreState{matcher: m, layers: layers}
+}
+
+// EnterDir loads <root>/<relDir>/.gitignore (if present) and returns an
+// IgnoreState with those rules appended. relDir must be slash-normalized
+// without leading or trailing slashes.
+func (s IgnoreState) EnterDir(relDir string) IgnoreState {
+	if s.matcher.root == "" || relDir == "" {
+		return s
+	}
+	rules := loadIgnoreFile(filepath.Join(s.matcher.root, filepath.FromSlash(relDir), ".gitignore"))
+	if len(rules) == 0 {
+		return s
+	}
+	next := make([]ignoreLayer, len(s.layers)+1)
+	copy(next, s.layers)
+	next[len(s.layers)] = ignoreLayer{
+		baseLen: len(relDir) + 1,
+		rules:   rules,
+	}
+	return IgnoreState{matcher: s.matcher, layers: next}
+}
+
+// IsDirIgnored reports whether a child directory (with slash-normalized relPath
+// and baseName) is ignored by ignoredDirs or any active gitignore layer.
+func (s IgnoreState) IsDirIgnored(relPath, baseName string) bool {
+	if s.matcher.MatchIgnoredDirName(baseName) {
+		return true
+	}
+	return s.matchLayers(relPath, true)
+}
+
+// IsFileIgnored reports whether a child file (with slash-normalized relPath)
+// is ignored by any active gitignore layer.
+func (s IgnoreState) IsFileIgnored(relPath string) bool {
+	return s.matchLayers(relPath, false)
+}
+
+func (s IgnoreState) matchLayers(relPath string, isDir bool) bool {
+	if len(s.layers) == 0 {
+		return false
+	}
+	ignored := false
+	for _, layer := range s.layers {
+		ignored = applyRules(layer.rules, relPath[layer.baseLen:], isDir, ignored)
+	}
+	return ignored
+}
+
 // LoadDir reads and caches <root>/<relDir>/.gitignore at most once.
 // relDir must be slash-normalized relative to root ("" for root).
 func (m *IgnoreMatcher) LoadDir(relDir string) {
