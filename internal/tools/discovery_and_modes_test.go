@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -312,4 +313,39 @@ func TestPerformFilesDiscoveryAndBounds(t *testing.T) {
 	assert.Equal(t, 600, bigRes.Total)
 	assert.True(t, bigRes.Truncated)
 	assert.Less(t, len(bigRes.Files), 600)
+}
+
+func TestPerformFilesWalkEdgeCases(t *testing.T) {
+	root := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(root, "ok.go"), []byte("package ok\n"), 0o644))
+
+	// Oversized file is skipped.
+	oversized := filepath.Join(root, "oversized.go")
+	f, err := os.Create(oversized)
+	require.NoError(t, err)
+	require.NoError(t, f.Truncate(config.MaxFileSize+1))
+	require.NoError(t, f.Close())
+
+	// Unreadable subdirectory is skipped without failing the walk.
+	if os.Geteuid() != 0 {
+		locked := filepath.Join(root, "locked")
+		require.NoError(t, os.Mkdir(locked, 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(locked, "hidden.go"), []byte("package locked\n"), 0o644))
+		require.NoError(t, os.Chmod(locked, 0o000))
+		t.Cleanup(func() { _ = os.Chmod(locked, 0o755) })
+	}
+
+	res, err := PerformFiles(root, FilesOptions{IgnoredDirs: config.DefaultIgnoredDirs})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"ok.go"}, res.Files)
+
+	// Cancelled context aborts the walk.
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err = PerformFiles(root, FilesOptions{Ctx: ctx})
+	require.ErrorIs(t, err, context.Canceled)
+
+	// Missing root fails fast.
+	_, err = PerformFiles(filepath.Join(t.TempDir(), "missing"), FilesOptions{})
+	require.ErrorContains(t, err, "failed to walk the project root")
 }

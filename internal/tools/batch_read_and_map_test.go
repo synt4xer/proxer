@@ -123,6 +123,25 @@ func TestPerformBatchReadSharedBudgetAndOmittedTargets(t *testing.T) {
 	require.Len(t, res2.OmittedTargets, 2)
 	assert.Equal(t, "b.txt", res2.OmittedTargets[0].Filepath)
 	assert.Equal(t, "c.txt", res2.OmittedTargets[1].Filepath)
+
+	// When the first target consumes the entire 64 KB budget down to zero,
+	// the loop stops immediately on the next target via remaining <= 0.
+	exactLine := strings.Repeat("a", 255) + "\n" // 256 bytes/line
+	var exactBudget strings.Builder
+	for range 256 {
+		exactBudget.WriteString(exactLine) // 256 * 256 = 65,536 bytes == MaxReadBytes
+	}
+	writeTestFile(t, root, "exact.txt", exactBudget.String())
+	res3, err := PerformBatchRead(root, []domain.BatchReadTarget{
+		{Filepath: "exact.txt", StartLine: 1, EndLine: 256},
+		{Filepath: "c.txt", StartLine: 1, EndLine: 10},
+	})
+	require.NoError(t, err)
+	assert.True(t, res3.Truncated)
+	assert.Equal(t, config.MaxReadBytes, res3.TotalBytes)
+	require.Len(t, res3.Results, 1)
+	require.Len(t, res3.OmittedTargets, 1)
+	assert.Equal(t, "c.txt", res3.OmittedTargets[0].Filepath)
 }
 
 func TestPerformBatchReadValidationAndErrors(t *testing.T) {
@@ -149,6 +168,16 @@ func TestPerformBatchReadValidationAndErrors(t *testing.T) {
 
 	_, err = PerformBatchRead(root, []domain.BatchReadTarget{{Filepath: "a.go", Symbol: "Foo"}})
 	assert.ErrorContains(t, err, "ambiguous")
+
+	require.NoError(t, os.Mkdir(filepath.Join(root, "adir"), 0o755))
+	_, err = PerformBatchRead(root, []domain.BatchReadTarget{{Filepath: "adir"}})
+	assert.ErrorContains(t, err, "failed to open file")
+
+	defaultRange, err := PerformBatchRead(root, []domain.BatchReadTarget{{Filepath: "a.go"}})
+	require.NoError(t, err)
+	require.Len(t, defaultRange.Results, 1)
+	assert.Equal(t, 1, defaultRange.Results[0].StartLine)
+	assert.Equal(t, 3, defaultRange.Results[0].EndLine)
 }
 
 func TestPerformMapPolyglotRankingAndBudget(t *testing.T) {
@@ -245,4 +274,90 @@ export function createClient(): Client {
 	require.NoError(t, err)
 	assert.Equal(t, indexer.ContentHash(rawMain), res.Files[0].Hash)
 	_ = fmt.Sprintf("verified %s", res.Files[0].Hash)
+}
+
+func TestPerformMapEdgeCasesAndSymbolFitting(t *testing.T) {
+	root := t.TempDir()
+	writeTestFile(t, root, "package-lock.json", "{}\n")
+	writeTestFile(t, root, "pkg/empty.go", "package pkg\n")
+	writeTestFile(t, root, "pkg/alpha.go", "package pkg\nfunc Alpha() {}\n")
+	writeTestFile(t, root, "pkg/beta.go", "package pkg\nfunc Beta() {}\n")
+	writeTestFile(t, root, "pkg/two.go", "package pkg\nfunc One() {}\nfunc Two() {}\n")
+	writeTestFile(t, root, "pkg/methods.go", "package pkg\nfunc (s *Service) OnlyMethod() {}\n")
+
+	// Symlink escaping root is skipped during outline extraction (c.entry == nil).
+	outside := filepath.Join(t.TempDir(), "outside.go")
+	require.NoError(t, os.WriteFile(outside, []byte("package outside\nfunc Secret() {}\n"), 0o600))
+	require.NoError(t, os.Symlink(outside, filepath.Join(root, "escape.go")))
+
+	// Unreadable file is skipped during outline extraction (when not running as root).
+	if os.Geteuid() != 0 {
+		unreadable := filepath.Join(root, "unreadable.go")
+		require.NoError(t, os.WriteFile(unreadable, []byte("package main\nfunc Hidden() {}\n"), 0o000))
+		t.Cleanup(func() { _ = os.Chmod(unreadable, 0o644) })
+	}
+
+	res, err := PerformMap(root, MapOptions{IgnoredDirs: config.DefaultIgnoredDirs})
+	require.NoError(t, err)
+
+	byPath := make(map[string]domain.MapFileEntry, len(res.Files))
+	for _, f := range res.Files {
+		byPath[f.Filepath] = f
+	}
+
+	assert.Equal(t, "assets", byPath["package-lock.json"].Kind)
+	assert.Empty(t, byPath["package-lock.json"].Symbols)
+	assert.Empty(t, byPath["pkg/empty.go"].Symbols)
+	require.Len(t, byPath["pkg/methods.go"].Symbols, 1)
+	assert.Equal(t, "OnlyMethod", byPath["pkg/methods.go"].Symbols[0].Name)
+	_, hasEscape := byPath["escape.go"]
+	assert.False(t, hasEscape)
+
+	// Ranking within pkg/ (same kind, same depth): two(2) -> alpha(1) -> beta(1) -> methods(1) -> empty(0).
+	var pkgOrder []string
+	for _, f := range res.Files {
+		if strings.HasPrefix(f.Filepath, "pkg/") {
+			pkgOrder = append(pkgOrder, f.Filepath)
+		}
+	}
+	assert.Equal(t, []string{
+		"pkg/two.go",
+		"pkg/alpha.go",
+		"pkg/beta.go",
+		"pkg/methods.go",
+		"pkg/empty.go",
+	}, pkgOrder)
+
+	// Verify fitEntrySymbols trims symbols on the last included file to fit MaxBytes.
+	fitRoot := t.TempDir()
+	writeTestFile(t, fitRoot, "main.go", "package main\nfunc Entry() {}\n")
+	var many strings.Builder
+	many.WriteString("package main\n")
+	for i := 1; i <= 20; i++ {
+		fmt.Fprintf(&many, "func ExportedSymbolNumber%02d() {}\n", i)
+	}
+	writeTestFile(t, fitRoot, "z_many.go", many.String())
+
+	singleRes, err := PerformMap(fitRoot, MapOptions{MaxBytes: 100000})
+	require.NoError(t, err)
+	require.Len(t, singleRes.Files, 2)
+	mainOnly := singleRes
+	mainOnly.Files = singleRes.Files[:1]
+	mainOnly.FilesShown = 1
+	mainOnly.Truncated = true
+	baseEncoded, err := EncodeJSON(mainOnly)
+	require.NoError(t, err)
+
+	budget := len(baseEncoded) + 500
+	fittedRes, err := PerformMap(fitRoot, MapOptions{MaxBytes: budget})
+	require.NoError(t, err)
+	assert.True(t, fittedRes.Truncated)
+	require.Len(t, fittedRes.Files, 2)
+	assert.Equal(t, "z_many.go", fittedRes.Files[1].Filepath)
+	assert.Greater(t, len(fittedRes.Files[1].Symbols), 0)
+	assert.Less(t, len(fittedRes.Files[1].Symbols), 20)
+
+	fittedEncoded, err := EncodeJSON(fittedRes)
+	require.NoError(t, err)
+	assert.LessOrEqual(t, len(fittedEncoded), budget)
 }
