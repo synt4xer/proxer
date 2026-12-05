@@ -44,7 +44,7 @@ All commands print JSON to stdout and write errors to stderr with a non-zero exi
 | `index` | Incrementally update the index (new, changed, deleted files; skips minified blobs, `.gitignore` matches, and sensitive files by default). |
 | `search -k <query> [-n 1..50] [--kind all\|code\|docs] [--no-refresh]` | Auto-refresh the index, then return up to `limit` distinct files (default `5`) ranked `code` → `test` → `docs` → `assets`. |
 | `read -f <file> [-s 1] [-e 60] [-n\|--numbered]` | Return an inclusive line range (4,096-char line cap, 64 KB response cap) plus whole-file SHA-256 `hash`. |
-| `edit -f <file> (-s <start> -e <end> \| --old <text> [--occurrence N]) [--hash <sha256>]` | Replace a line range or exact anchor block with stdin content, write atomically, and reindex only that file. |
+| `edit -f <file> (-s <start> -e <end> --hash <sha256> \| --old <text> [--occurrence N] \| --edits <json\|-> \| --edits-file <path>) [--hash <sha256>]` | Replace a line range, exact anchor block, or multiple disjoint blocks atomically, returning `edits_applied`, a 2 KB-capped diff, and new `hash`. |
 | `status` (alias `doctor`) `[--vacuum] [--prune]` | Inspect index metadata, DB size/permissions, ignore sources, and optional maintenance (`--vacuum`, `--prune` orphaned harness DBs). |
 | `mcp` | Serve `index`, `search`, `read`, `edit`, and `status` over MCP stdio. |
 
@@ -157,11 +157,23 @@ return requireSession(next)
 EOF
 ```
 
+Multi-edit mode (mutually exclusive with `-s`/`-e` and `--old`; applies all disjoint edits atomically or fails all-or-nothing):
+
+```bash
+proxer edit -f "internal/auth.go" --edits '[{"old":"oldA","new":"newA"},{"old":"oldB","new":"newB","occurrence":2}]'
+# or from stdin / file:
+proxer edit -f "internal/auth.go" --edits - <<'EOF'
+[{"old":"oldA","new":"newA"}]
+EOF
+proxer edit -f "internal/auth.go" --edits-file edits.json
+```
+
 - Writes atomically via temp file + rename and reindexes **only** the edited file.
-- `--hash` rejects the write if the file changed since `read` or `search`.
+- `--hash` is **required** in line-range mode (`-s`/`-e`) and **optional** (verified when supplied) in `--old` and `--edits` modes.
+- On 0 anchor matches, fails without modifying disk and returns bounded read-only mismatch diagnostics (up to 3 candidate line ranges, mismatch reason, and a <=512 B excerpt).
 - Refuses edits targeting truncated lines (>4,096 chars) or containing ` [truncated]`.
 - Concurrent writers are serialized by an advisory lock on `<root>/.proxer.lock`, held for the whole read-verify-write-reindex cycle. A second writer waits up to 10 s and then fails with `failed to acquire write lock`; without the lock the hash check would be a check-then-write race and both writers could believe they were current. The file is harmless residue and can be deleted when no edit is running.
-- Returns `{"status": "...", "message": "...", "hash": "<new-sha256>"}`.
+- Returns `{"status": "...", "message": "...", "hash": "<new-sha256>", "edits_applied": [...], "diff": "...", "diff_truncated": false}`.
 
 > The lock covers a single machine and a local filesystem. On NFS/SMB, or between containers sharing a mount, `flock` is not reliable, so two agents editing the same file can still lose one update; point each agent at a distinct working copy in that case.
 
