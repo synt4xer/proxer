@@ -152,7 +152,7 @@ Anchor mode (mutually exclusive with `-s`/`-e`; replaces `--old` verbatim):
 printf '%s' 'return requireSession(next)' | ./.agents/skills/proxer/scripts/proxer edit -f "internal/auth.go" --old "return oldHandler(next)" --hash "<sha256>"
 ```
 
-Multi-edit mode (mutually exclusive with `-s`/`-e` and `--old`; applies all disjoint edits atomically):
+Multi-edit mode (mutually exclusive with `-s`/`-e` and `--old`; applies all disjoint edits atomically; pass `--edits -` to read JSON from stdin or `--edits-file <path>`):
 
 ```bash
 ./.agents/skills/proxer/scripts/proxer edit -f "internal/auth.go" --edits '[{"old":"oldA","new":"newA"},{"old":"oldB","new":"newB"}]'
@@ -174,8 +174,8 @@ Inspects database path, size, permissions/mode, schema version, indexed counts, 
 
 ## Limits & Rules
 
-- **Root confinement**: `read` and `edit` reject paths resolving outside the project root (including symlinks).
+- **Root confinement**: `read`, `batch-read`, `outline`, and `edit` reject paths resolving outside the project root (including symlinks).
 - **Existing files only**: `edit` cannot create or delete files.
-- **Unindexed files**: files outside the extension/exact-name allowlist or inside ignored directories are not searchable; `edit` modifies them without adding them to the index.
+- **Unindexed files**: files outside the extension/exact-name allowlist (extendable via `extensions`/`exact_names` in `.proxer.json`) or inside ignored directories are not searchable; `edit` modifies them without adding them to the index.
 - **Strict config**: malformed `<root>/.proxer.json` aborts the command instead of falling back.
 - **Freshness**: delta refresh checks file size and mtime, then verifies content hash before re-chunking.
