@@ -275,20 +275,59 @@ func newRootCommand(state *cliState) *cobra.Command {
 	var editHash string
 	var editOld string
 	var editOccurrence int
+	var editEdits string
+	var editEditsFile string
 	editCmd := &cobra.Command{
 		Use:   "edit",
-		Short: "Replace specific lines or an anchor block in a file with new content from STDIN",
+		Short: "Replace specific lines, an anchor block, or multiple anchor blocks in a file",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if editFilepath == "" {
 				return errors.New("filepath cannot be empty")
 			}
-			newContentBytes, err := io.ReadAll(cmd.InOrStdin())
-			if err != nil {
-				return fmt.Errorf("failed to read new content from stdin: %w", err)
+			if editEdits != "" && editEditsFile != "" {
+				return errors.New("cannot combine --edits with --edits-file")
 			}
 
 			hasRange := cmd.Flags().Changed("start") || cmd.Flags().Changed("end")
-			result, err := tools.PerformEditWithOptions(cmd.Context(), state.db, state.root, editFilepath, editStart, editEnd, string(newContentBytes), editHash, tools.EditOptions{
+			hasEdits := editEdits != "" || editEditsFile != ""
+
+			var newContent string
+			var edits []domain.EditItem
+			if hasEdits {
+				if editOld != "" || hasRange || cmd.Flags().Changed("occurrence") {
+					return errors.New("cannot combine --edits/--edits-file with --old, --start/--end, or --occurrence")
+				}
+				var rawEdits []byte
+				var err error
+				switch {
+				case editEdits == "-":
+					rawEdits, err = io.ReadAll(cmd.InOrStdin())
+					if err != nil {
+						return fmt.Errorf("failed to read --edits JSON from stdin: %w", err)
+					}
+				case editEdits != "":
+					rawEdits = []byte(editEdits)
+				default:
+					rawEdits, err = os.ReadFile(editEditsFile)
+					if err != nil {
+						return fmt.Errorf("failed to read --edits-file %q: %w", editEditsFile, err)
+					}
+				}
+				if err := json.Unmarshal(rawEdits, &edits, json.RejectUnknownMembers(true)); err != nil {
+					return fmt.Errorf("invalid --edits JSON: %w", err)
+				}
+				if len(edits) == 0 {
+					return errors.New("--edits array cannot be empty")
+				}
+			} else {
+				newContentBytes, err := io.ReadAll(cmd.InOrStdin())
+				if err != nil {
+					return fmt.Errorf("failed to read new content from stdin: %w", err)
+				}
+				newContent = string(newContentBytes)
+			}
+
+			result, err := tools.PerformEditWithOptions(cmd.Context(), state.db, state.root, editFilepath, editStart, editEnd, newContent, editHash, tools.EditOptions{
 				IgnoredDirs:      state.cfg.IgnoredDirs,
 				IndexSensitive:   state.cfg.IndexSensitive,
 				CustomExtensions: state.cfg.Extensions,
@@ -296,6 +335,7 @@ func newRootCommand(state *cliState) *cobra.Command {
 				OldContent:       editOld,
 				Occurrence:       editOccurrence,
 				HasRange:         hasRange,
+				Edits:            edits,
 			})
 			if err != nil {
 				return err
@@ -304,12 +344,14 @@ func newRootCommand(state *cliState) *cobra.Command {
 		},
 	}
 	editCmd.Flags().StringVarP(&editFilepath, "filepath", "f", "", "Path to file")
-	editCmd.Flags().IntVarP(&editStart, "start", "s", 1, "Start line to replace")
-	editCmd.Flags().IntVarP(&editEnd, "end", "e", 1, "End line to replace")
+	editCmd.Flags().IntVarP(&editStart, "start", "s", 1, "Start line to replace (requires --hash)")
+	editCmd.Flags().IntVarP(&editEnd, "end", "e", 1, "End line to replace (requires --hash)")
 	editCmd.Flags().StringVar(&editOld, "old", "", "Exact text block to replace (anchor mode; mutually exclusive with --start/--end)")
 	editCmd.Flags().IntVar(&editOccurrence, "occurrence", 0, "1-based occurrence index when --old matches multiple times (default 0 requires a unique match)")
+	editCmd.Flags().StringVar(&editEdits, "edits", "", "JSON array of {old, new, occurrence?} edits, or '-' to read from STDIN")
+	editCmd.Flags().StringVar(&editEditsFile, "edits-file", "", "Path to JSON file containing an array of {old, new, occurrence?} edits")
 	editCmd.MarkFlagRequired("filepath")
-	editCmd.Flags().StringVar(&editHash, "hash", "", "Hash returned by search or read; the edit is rejected if the file changed since then")
+	editCmd.Flags().StringVar(&editHash, "hash", "", "SHA-256 hash guard from search or read (required for --start/--end, optional for --old/--edits)")
 
 	var statusVacuum bool
 	var statusPrune bool

@@ -451,3 +451,37 @@ func TestServerBatchReadAndMap(t *testing.T) {
 	badMap := callTool(t, cs, "map", map[string]any{"max_depth": -1})
 	assert.True(t, badMap.IsError)
 }
+
+func TestServerMultiEditAndHashRule(t *testing.T) {
+	cs, root := newTestSessionWithProfile(t, config.ToolProfileFull)
+
+	// Range mode without hash is rejected.
+	noHash := callTool(t, cs, "edit", map[string]any{
+		"filepath": "main.go",
+		"start":    1,
+		"end":      1,
+		"content":  "package main // nohash",
+	})
+	assert.True(t, noHash.IsError)
+	assert.Contains(t, resultText(t, noHash), "--hash is required")
+
+	// Multi-edit via MCP edits array succeeds without hash and returns edits_applied + diff.
+	multiRes := callTool(t, cs, "edit", map[string]any{
+		"filepath": "main.go",
+		"edits": []map[string]any{
+			{"old": "package main", "new": "package main // mcp"},
+			{"old": "func ProcessData() string {", "new": "func ProcessData() string { // mcp"},
+		},
+	})
+	require.False(t, multiRes.IsError)
+	var editOut domain.EditResultJSON
+	require.NoError(t, json.Unmarshal([]byte(resultText(t, multiRes)), &editOut))
+	assert.Equal(t, "success", editOut.Status)
+	assert.Len(t, editOut.EditsApplied, 2)
+	assert.Contains(t, editOut.Diff, "+package main // mcp")
+	assert.NotEmpty(t, editOut.Hash)
+
+	got, err := os.ReadFile(filepath.Join(root, "main.go"))
+	require.NoError(t, err)
+	assert.Contains(t, string(got), "func ProcessData() string { // mcp")
+}

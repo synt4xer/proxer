@@ -41,13 +41,14 @@ type outlineInput struct {
 }
 
 type editInput struct {
-	Filepath   string `json:"filepath" jsonschema:"root-relative path (or absolute path inside root)"`
-	Start      int    `json:"start,omitempty" jsonschema:"first line to replace, inclusive (range mode)"`
-	End        int    `json:"end,omitempty" jsonschema:"last line to replace, inclusive (range mode)"`
-	OldContent string `json:"old_content,omitempty" jsonschema:"exact text block to replace (anchor mode)"`
-	Occurrence int    `json:"occurrence,omitempty" jsonschema:"1-based match index for old_content (0 requires unique match)"`
-	Content    string `json:"content" jsonschema:"replacement text"`
-	Hash       string `json:"hash,omitempty" jsonschema:"optional SHA-256 hash guard from search or read"`
+	Filepath   string            `json:"filepath" jsonschema:"file path"`
+	Start      int               `json:"start,omitempty" jsonschema:"start line, inclusive (requires hash)"`
+	End        int               `json:"end,omitempty" jsonschema:"end line, inclusive (requires hash)"`
+	OldContent string            `json:"old_content,omitempty" jsonschema:"exact block to replace"`
+	Occurrence int               `json:"occurrence,omitempty" jsonschema:"1-based match index (0=unique)"`
+	Content    string            `json:"content,omitempty" jsonschema:"replacement text"`
+	Edits      []domain.EditItem `json:"edits,omitempty" jsonschema:"atomic list of {old, new, occurrence?} edits"`
+	Hash       string            `json:"hash,omitempty" jsonschema:"SHA-256 hash guard (required for start/end)"`
 }
 
 type statusInput struct {
@@ -306,7 +307,7 @@ func (s *Server) addMapTool() {
 func (s *Server) addEditTool() {
 	mcp.AddTool(s.mcp, &mcp.Tool{
 		Name:        "edit",
-		Description: "Atomically replace a line range (start/end) or exact block (old_content/occurrence) in a file using an optional SHA-256 hash guard, then reindex it.",
+		Description: "Atomically replace a line range (start/end, requires SHA-256 hash), exact block (old_content), or multiple blocks (edits) in a file, then reindex.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in editInput) (*mcp.CallToolResult, domain.EditResultJSON, error) {
 		result, err := tools.PerformEditWithOptions(ctx, s.db, s.root, in.Filepath, in.Start, in.End, in.Content, in.Hash, tools.EditOptions{
 			IgnoredDirs:      s.ignoredDirs,
@@ -316,6 +317,7 @@ func (s *Server) addEditTool() {
 			OldContent:       in.OldContent,
 			Occurrence:       in.Occurrence,
 			HasRange:         in.Start != 0 || in.End != 0,
+			Edits:            in.Edits,
 		})
 		if err != nil {
 			return nil, domain.EditResultJSON{}, err

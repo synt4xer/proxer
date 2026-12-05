@@ -198,9 +198,11 @@ func TestCLIGoldenEnvelopes(t *testing.T) {
 	)
 	editObj := decodeSingleLineJSON(t, code, stdout, stderr)
 	assertJSONSchema(t, editObj, map[string]jsonType{
-		"status":  jsonString,
-		"message": jsonString,
-		"hash":    jsonString,
+		"status":        jsonString,
+		"message":       jsonString,
+		"hash":          jsonString,
+		"edits_applied": jsonArray,
+		"diff":          jsonString,
 	})
 	assert.Equal(t, "success", unmarshalJSON[string](t, editObj["status"]))
 	assert.NotEmpty(t, unmarshalJSON[string](t, editObj["hash"]))
@@ -615,4 +617,59 @@ func TestCLIBatchReadAndMap(t *testing.T) {
 	// Zero SQLite DB created by batch-read or map.
 	_, dbErr := os.Stat(filepath.Join(root, config.DBFile))
 	assert.True(t, os.IsNotExist(dbErr))
+}
+
+func TestCLIMultiEditAndHashContract(t *testing.T) {
+	root := setupFixtureRoot(t)
+
+	code, stdout, stderr := runCLI([]string{"--root", root, "index"}, "")
+	decodeSingleLineJSON(t, code, stdout, stderr)
+
+	// Range edit without --hash is rejected.
+	code, _, stderr = runCLI([]string{"--root", root, "edit", "-f", "main.go", "-s", "3", "-e", "3"}, "func ComputeAnswer() int {")
+	assert.Equal(t, 1, code)
+	assert.Contains(t, stderr, "--hash is required")
+
+	// Inline --edits succeeds without --hash.
+	code, stdout, stderr = runCLI([]string{
+		"--root", root, "edit", "-f", "main.go",
+		"--edits", `[{"old":"return 42","new":"return 100"},{"old":"package main","new":"package main // v2"}]`,
+	}, "")
+	obj := decodeSingleLineJSON(t, code, stdout, stderr)
+	assert.Equal(t, "success", unmarshalJSON[string](t, obj["status"]))
+	hash1 := unmarshalJSON[string](t, obj["hash"])
+	assert.NotEmpty(t, hash1)
+	assert.Contains(t, unmarshalJSON[string](t, obj["diff"]), "+package main // v2")
+	assert.Len(t, unmarshalJSON[[]map[string]jsontext.Value](t, obj["edits_applied"]), 2)
+
+	// --edits - reads JSON from STDIN and verifies chained --hash.
+	code, stdout, stderr = runCLI(
+		[]string{"--root", root, "edit", "-f", "main.go", "--edits", "-", "--hash", hash1},
+		`[{"old":"return 100","new":"return 200"}]`,
+	)
+	obj2 := decodeSingleLineJSON(t, code, stdout, stderr)
+	assert.Equal(t, "success", unmarshalJSON[string](t, obj2["status"]))
+
+	// --edits-file reads JSON from disk.
+	editsFile := filepath.Join(t.TempDir(), "edits.json")
+	require.NoError(t, os.WriteFile(editsFile, []byte(`[{"old":"return 200","new":"return 300"}]`), 0o644))
+	code, stdout, stderr = runCLI([]string{"--root", root, "edit", "-f", "main.go", "--edits-file", editsFile}, "")
+	obj3 := decodeSingleLineJSON(t, code, stdout, stderr)
+	assert.Equal(t, "success", unmarshalJSON[string](t, obj3["status"]))
+
+	// Error cases: empty array, invalid JSON, unknown field, combining flags, missing file.
+	for _, tc := range []struct {
+		args  []string
+		stdin string
+	}{
+		{[]string{"--root", root, "edit", "-f", "main.go", "--edits", "[]"}, ""},
+		{[]string{"--root", root, "edit", "-f", "main.go", "--edits", "{bad"}, ""},
+		{[]string{"--root", root, "edit", "-f", "main.go", "--edits", `[{"old":"a","new":"b","unknown":1}]`}, ""},
+		{[]string{"--root", root, "edit", "-f", "main.go", "--edits", `[{"old":"a","new":"b"}]`, "--edits-file", editsFile}, ""},
+		{[]string{"--root", root, "edit", "-f", "main.go", "--edits", `[{"old":"a","new":"b"}]`, "--old", "a"}, ""},
+		{[]string{"--root", root, "edit", "-f", "main.go", "--edits-file", filepath.Join(root, "missing.json")}, ""},
+	} {
+		code, _, _ = runCLI(tc.args, tc.stdin)
+		assert.Equal(t, 1, code)
+	}
 }
