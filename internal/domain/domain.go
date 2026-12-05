@@ -100,6 +100,51 @@ type ReadResultJSON struct {
 	Hash         string `json:"hash"`
 }
 
+type BatchReadTarget struct {
+	Filepath  string `json:"filepath" jsonschema:"root-relative path (or absolute path inside root)"`
+	StartLine int    `json:"start_line,omitempty" jsonschema:"first line, inclusive (default 1)"`
+	EndLine   int    `json:"end_line,omitempty" jsonschema:"last line, inclusive (default 60)"`
+	Numbered  bool   `json:"numbered,omitempty" jsonschema:"prefix lines with 1-based line numbers (default false)"`
+	Symbol    string `json:"symbol,omitempty" jsonschema:"bare or qualified symbol name (mutually exclusive with start_line/end_line)"`
+}
+
+type BatchReadResultJSON struct {
+	Root           string            `json:"root"`
+	Truncated      bool              `json:"truncated"`
+	TotalBytes     int               `json:"total_bytes"`
+	Results        []ReadResultJSON  `json:"results"`
+	OmittedTargets []BatchReadTarget `json:"omitted_targets,omitempty"`
+}
+
+type MapSymbolEntry struct {
+	Name       string `json:"name"`
+	Kind       string `json:"kind"`
+	Signature  string `json:"signature,omitempty"`
+	StartLine  int    `json:"start_line"`
+	EndLine    int    `json:"end_line"`
+	NameLine   int    `json:"name_line"`
+	NameColumn int    `json:"name_column"`
+}
+
+type MapFileEntry struct {
+	Filepath     string           `json:"filepath"`
+	Language     string           `json:"language"`
+	Kind         string           `json:"kind"`
+	Hash         string           `json:"hash"`
+	Approximate  bool             `json:"approximate,omitempty,omitzero"`
+	PartialParse bool             `json:"partial_parse,omitempty,omitzero"`
+	Symbols      []MapSymbolEntry `json:"symbols,omitempty"`
+}
+
+type MapResultJSON struct {
+	Root        string         `json:"root"`
+	FilesShown  int            `json:"files_shown"`
+	FilesTotal  int            `json:"files_total"`
+	Truncated   bool           `json:"truncated"`
+	IgnoredDirs int            `json:"ignored_dirs,omitempty,omitzero"`
+	Files       []MapFileEntry `json:"files"`
+}
+
 type OutlineResultJSON struct {
 	Root         string           `json:"root"`
 	Filepath     string           `json:"filepath"`

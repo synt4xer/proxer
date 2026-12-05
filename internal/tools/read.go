@@ -47,7 +47,11 @@ func PerformReadWithOptions(root, path string, startLine, endLine int, opts Read
 }
 
 func readDataWithOptions(root, path string, data []byte, startLine, endLine int, opts ReadOptions) (domain.ReadResultJSON, error) {
+	res, _, err := readDataWithBudget(root, path, data, startLine, endLine, opts, config.MaxReadBytes, true)
+	return res, err
+}
 
+func readDataWithBudget(root, path string, data []byte, startLine, endLine int, opts ReadOptions, maxBytes int, allowFirstOverBudget bool) (domain.ReadResultJSON, bool, error) {
 	reqStart := startLine
 	if reqStart < 1 {
 		reqStart = 1
@@ -65,7 +69,7 @@ func readDataWithOptions(root, path string, data []byte, startLine, endLine int,
 			if errors.Is(err, io.EOF) {
 				break
 			}
-			return domain.ReadResultJSON{}, fmt.Errorf("error reading file '%s': %w", path, err)
+			return domain.ReadResultJSON{}, false, fmt.Errorf("error reading file '%s': %w", path, err)
 		}
 
 		totalLines++
@@ -78,7 +82,8 @@ func readDataWithOptions(root, path string, data []byte, startLine, endLine int,
 				formattedLine = fmt.Sprintf("%d\t%s", totalLines, truncatedLine)
 			}
 			lineLen := len(formattedLine) + 1
-			if actualEnd > 0 && contentBuilder.Len()+lineLen > config.MaxReadBytes {
+			overBudget := contentBuilder.Len()+lineLen > maxBytes
+			if overBudget && (!allowFirstOverBudget || actualEnd > 0) {
 				budgetExhausted = true
 			} else {
 				contentBuilder.WriteString(formattedLine)
@@ -91,7 +96,7 @@ func readDataWithOptions(root, path string, data []byte, startLine, endLine int,
 			if errors.Is(err, io.EOF) {
 				break
 			}
-			return domain.ReadResultJSON{}, fmt.Errorf("error reading file '%s': %w", path, err)
+			return domain.ReadResultJSON{}, false, fmt.Errorf("error reading file '%s': %w", path, err)
 		}
 	}
 
@@ -112,5 +117,5 @@ func readDataWithOptions(root, path string, data []byte, startLine, endLine int,
 		}
 	}
 
-	return res, nil
+	return res, budgetExhausted, nil
 }
