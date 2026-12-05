@@ -3,9 +3,7 @@ package tools
 import (
 	"bufio"
 	"bytes"
-	"errors"
 	"fmt"
-	"io"
 	"os"
 	"strings"
 
@@ -47,11 +45,11 @@ func PerformReadWithOptions(root, path string, startLine, endLine int, opts Read
 }
 
 func readDataWithOptions(root, path string, data []byte, startLine, endLine int, opts ReadOptions) (domain.ReadResultJSON, error) {
-	res, _, err := readDataWithBudget(root, path, data, startLine, endLine, opts, config.MaxReadBytes, true)
-	return res, err
+	res, _ := readDataWithBudget(root, path, data, startLine, endLine, opts, config.MaxReadBytes, true)
+	return res, nil
 }
 
-func readDataWithBudget(root, path string, data []byte, startLine, endLine int, opts ReadOptions, maxBytes int, allowFirstOverBudget bool) (domain.ReadResultJSON, bool, error) {
+func readDataWithBudget(root, path string, data []byte, startLine, endLine int, opts ReadOptions, maxBytes int, allowFirstOverBudget bool) (domain.ReadResultJSON, bool) {
 	reqStart := startLine
 	if reqStart < 1 {
 		reqStart = 1
@@ -66,10 +64,7 @@ func readDataWithBudget(root, path string, data []byte, startLine, endLine int, 
 	for {
 		line, err := reader.ReadString('\n')
 		if len(line) == 0 && err != nil {
-			if errors.Is(err, io.EOF) {
-				break
-			}
-			return domain.ReadResultJSON{}, false, fmt.Errorf("error reading file '%s': %w", path, err)
+			break
 		}
 
 		totalLines++
@@ -93,10 +88,7 @@ func readDataWithBudget(root, path string, data []byte, startLine, endLine int, 
 		}
 
 		if err != nil {
-			if errors.Is(err, io.EOF) {
-				break
-			}
-			return domain.ReadResultJSON{}, false, fmt.Errorf("error reading file '%s': %w", path, err)
+			break
 		}
 	}
 
@@ -117,5 +109,5 @@ func readDataWithBudget(root, path string, data []byte, startLine, endLine int, 
 		}
 	}
 
-	return res, budgetExhausted, nil
+	return res, budgetExhausted
 }

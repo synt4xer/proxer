@@ -92,7 +92,7 @@ func PerformBatchRead(root string, targets []domain.BatchReadTarget) (domain.Bat
 			}
 		}
 
-		res, budgetExhausted, readErr := readDataWithBudget(
+		res, budgetExhausted := readDataWithBudget(
 			root,
 			target.Filepath,
 			entry.data,
@@ -102,9 +102,6 @@ func PerformBatchRead(root string, targets []domain.BatchReadTarget) (domain.Bat
 			remaining,
 			i == 0,
 		)
-		if readErr != nil {
-			return domain.BatchReadResultJSON{}, readErr
-		}
 		res.Approximate = approx
 		res.PartialParse = partial
 
