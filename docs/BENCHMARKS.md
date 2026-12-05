@@ -123,15 +123,15 @@ Reproducible CI-gated evaluation harness in `internal/tools/polyglot_eval_test.g
 
 - **Coverage:** `26` queries across `13` language families (`go`, `rust`, `java`, `cpp`, `csharp`, `tsjs`, `python`, `ruby`, `php`, `elixir`, `sql`, `iac`, `markdown`) and `7` query categories (`symbol_def`, `multi_term`, `subtoken`, `literal`, `path`, `common_token`, `large_file`), including a 220+ line Go file and test/import distractors.
 - **Recall@5:** `1.0000` (`26/26`)
-- **MRR:** `0.8846`
-- **Payload & Round-Trips (`search` + bounded `read`):** `50,821 B` total (`~12,705` est. tokens at `4 B/token`), `2.00` round-trips/query
-- **In-Process Search Latency:** `p50 = 342.0 µs` · `p95 = 1.10 ms`
+- **MRR:** `1.0000` (`26/26`, improved from the initial `0.8846` pre-v0.8.0 baseline)
+- **Payload & Round-Trips (`search` + bounded `read`):** `53,063 B` total (`~13,265` est. tokens at `4 B/token`), `2.00` round-trips/query
+- **In-Process Search Latency:** `p50 = 359.4 µs` · `p95 = 1.18 ms`
 
-### Per-Language-Family Baseline
+### Per-Language-Family Results
 
 | Family | Queries | Recall@5 | MRR | Notes |
 | --- | --- | --- | --- | --- |
-| `go` | 5 | 1.0000 | 1.0000 | `isTestPath` + `defLineRe` tuned |
+| `go` | 5 | 1.0000 | 1.0000 | `*_test.go` demoted + declared symbol boost |
 | `python` | 2 | 1.0000 | 1.0000 | `test_*.py` demoted |
 | `ruby` | 1 | 1.0000 | 1.0000 | `*_spec.rb` demoted |
 | `tsjs` | 2 | 1.0000 | 1.0000 | `*.test.ts` demoted |
@@ -139,21 +139,21 @@ Reproducible CI-gated evaluation harness in `internal/tools/polyglot_eval_test.g
 | `sql` | 3 | 1.0000 | 1.0000 | — |
 | `iac` | 2 | 1.0000 | 1.0000 | HCL + YAML |
 | `markdown` | 1 | 1.0000 | 1.0000 | `--kind docs` |
-| `rust` | 2 | 1.0000 | 0.7500 | `pub struct` / subtoken ranking gap |
-| `cpp` | 2 | 1.0000 | 0.7500 | `#include` / literal ranking gap |
-| `elixir` | 2 | 1.0000 | 0.7500 | `defmodule` / `*_test.exs` gap |
-| `csharp` | 2 | 1.0000 | 0.5000 | `*Tests.cs` not yet demoted |
-| `java` | 1 | 1.0000 | 0.5000 | `*Test.java` not yet demoted |
+| `rust` | 2 | 1.0000 | 1.0000 | Declared symbol + subtoken ranking |
+| `cpp` | 2 | 1.0000 | 1.0000 | Literal & declaration ranking |
+| `elixir` | 2 | 1.0000 | 1.0000 | `*_test.exs` demoted + `defmodule` ranking |
+| `csharp` | 2 | 1.0000 | 1.0000 | `*Tests.cs` demoted |
+| `java` | 1 | 1.0000 | 1.0000 | `*Test.java` demoted |
 
 ### Polyglot Microbenchmarks (`CGO_ENABLED=0`)
 
 | Benchmark | Latency (`ns/op`) | Allocations |
 | --- | --- | --- |
-| `BenchmarkPolyglotColdIndex` | `5.10 ms/op` | `251.2 KB/op` · `2,943 allocs/op` |
-| `BenchmarkPolyglotNoOpRefresh` | `1.92 ms/op` | `135.1 KB/op` · `1,093 allocs/op` |
-| `BenchmarkPolyglotSearchCommonTerm` (`return`) | `588.5 µs/op` | `83.0 KB/op` · `562 allocs/op` |
-| `BenchmarkPolyglotSearchRareLiteral` (`ResolveFailoverUpstream`) | `200.3 µs/op` | `14.6 KB/op` · `155 allocs/op` |
-| `BenchmarkPolyglotSearchAndRead` (`VerifyAccessToken`) | `318.5 µs/op` | `38.5 KB/op` · `342 allocs/op` |
+| `BenchmarkPolyglotColdIndex` | `3.68 ms/op` | `254.1 KB/op` · `3,105 allocs/op` |
+| `BenchmarkPolyglotNoOpRefresh` | `779.4 µs/op` | `137.6 KB/op` · `1,223 allocs/op` |
+| `BenchmarkPolyglotSearchCommonTerm` (`return`) | `1.11 ms/op` | `82.1 KB/op` · `571 allocs/op` |
+| `BenchmarkPolyglotSearchRareLiteral` (`ResolveFailoverUpstream`) | `192.0 µs/op` | `15.0 KB/op` · `164 allocs/op` |
+| `BenchmarkPolyglotSearchAndRead` (`VerifyAccessToken`) | `343.3 µs/op` | `38.9 KB/op` · `358 allocs/op` |
 
 ### Proxer vs `grep -rn` + Full-File Read (Proxer Repo, 91 Files, 5 Symbol Queries)
 
@@ -178,7 +178,7 @@ CGO_ENABLED=0 go test -run=^$ -bench=BenchmarkPolyglot -benchmem ./internal/tool
 
 Measured with a fresh `CGO_ENABLED=0` binary on the Proxer repository (`Apple M1`, `Go 1.27.4`):
 
-- **Polyglot Eval Gate (`TestPolyglotEvalBaseline`):** `26` queries across `13` language families — `Recall@5 = 1.0000`, `MRR = 1.0000` (improved from `0.8846` baseline; all 13 language families at `1.0000`), `53,115 B` (`~13,278` est. tokens), `2.00` avg round-trips.
+- **Polyglot Eval Gate (`TestPolyglotEvalBaseline`):** `26` queries across `13` language families — `Recall@5 = 1.0000`, `MRR = 1.0000` (all 13 language families at `1.0000`), `53,063 B` (`~13,265` est. tokens), `2.00` avg round-trips.
 - **`proxer map --max-bytes 4096`:** `3,958 B` (`~990` est. tokens) in **1** round-trip (zero SQLite access).
 - **`proxer batch-read` (5 symbols across 5 files):** `11,739 B` (`~2,935` est. tokens) in **1** round-trip vs. **5** serial `read --symbol` round-trips, enforcing one shared `64 KB` budget.
 
