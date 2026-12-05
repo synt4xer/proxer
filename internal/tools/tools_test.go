@@ -145,7 +145,7 @@ func TestToolsSuite(t *testing.T) {
 		require.NoError(t, os.MkdirAll(filepath.Dir(sibling), 0o755))
 		require.NoError(t, os.WriteFile(sibling, []byte("package keep\n"), 0o644))
 
-		_, err := tools.PerformEdit(db, root, sibling, 1, 1, "package hijacked", "", config.DefaultIgnoredDirs)
+		_, err := tools.PerformEdit(db, root, sibling, 1, 1, "package hijacked", "dummyhash", config.DefaultIgnoredDirs)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "outside the project root")
 
@@ -159,9 +159,11 @@ func TestToolsSuite(t *testing.T) {
 	})
 
 	t.Run("PerformEdit", func(t *testing.T) {
+		readRes, err := tools.PerformRead(root, "main.go", 1, 10)
+		require.NoError(t, err)
 		newContent := "\tfmt.Println(\"Data Processed Successfully\")\n\treturn true"
 
-		editRes, err := tools.PerformEdit(db, root, "main.go", 5, 7, newContent, "", config.DefaultIgnoredDirs)
+		editRes, err := tools.PerformEdit(db, root, "main.go", 5, 7, newContent, readRes.Hash, config.DefaultIgnoredDirs)
 		require.NoError(t, err)
 		assert.Equal(t, "success", editRes.Status)
 
@@ -188,7 +190,9 @@ func TestToolsSuite(t *testing.T) {
 		)
 		require.NoError(t, err)
 
-		_, err = tools.PerformEdit(db, root, "main.go", 1, 1, "package main // touched", "", config.DefaultIgnoredDirs)
+		readRes, err := tools.PerformRead(root, "main.go", 1, 5)
+		require.NoError(t, err)
+		_, err = tools.PerformEdit(db, root, "main.go", 1, 1, "package main // touched", readRes.Hash, config.DefaultIgnoredDirs)
 		require.NoError(t, err)
 
 		var untouched int
@@ -201,7 +205,9 @@ func TestToolsSuite(t *testing.T) {
 	})
 
 	t.Run("PerformEditRejectsOutOfRange", func(t *testing.T) {
-		_, err := tools.PerformEdit(db, root, "main.go", 900, 901, "x", "", config.DefaultIgnoredDirs)
+		readRes, err := tools.PerformRead(root, "main.go", 1, 5)
+		require.NoError(t, err)
+		_, err = tools.PerformEdit(db, root, "main.go", 900, 901, "x", readRes.Hash, config.DefaultIgnoredDirs)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "invalid line range")
 	})
@@ -243,9 +249,10 @@ func TestPerformEditRejectsAStaleHash(t *testing.T) {
 		assert.Contains(t, err.Error(), "changed since it was read")
 	})
 
-	t.Run("editingWithoutAHashStillWorks", func(t *testing.T) {
+	t.Run("rejectsLineRangeEditWithoutHash", func(t *testing.T) {
 		_, err := tools.PerformEdit(db, root, "main.go", 1, 1, "package main", "", config.DefaultIgnoredDirs)
-		require.NoError(t, err)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "--hash is required")
 	})
 }
 
@@ -448,7 +455,9 @@ func TestWriteFileAtomicallyKeepsTheContract(t *testing.T) {
 	root, db := newToolWorkspace(t)
 
 	t.Run("replacesContentWithoutLeavingTemporaryFiles", func(t *testing.T) {
-		_, err := tools.PerformEdit(db, root, "main.go", 1, 1, "package edited", "", config.DefaultIgnoredDirs)
+		readRes, err := tools.PerformRead(root, "main.go", 1, 5)
+		require.NoError(t, err)
+		_, err = tools.PerformEdit(db, root, "main.go", 1, 1, "package edited", readRes.Hash, config.DefaultIgnoredDirs)
 		require.NoError(t, err)
 
 		leftovers, err := filepath.Glob(filepath.Join(root, ".proxer-edit-*"))
@@ -465,7 +474,9 @@ func TestWriteFileAtomicallyKeepsTheContract(t *testing.T) {
 		require.NoError(t, os.WriteFile(path, []byte("#!/bin/sh\necho one\necho two\n"), 0o750))
 		require.NoError(t, os.Chmod(path, 0o750))
 
-		_, err := tools.PerformEdit(db, root, "script.sh", 2, 2, "echo edited", "", config.DefaultIgnoredDirs)
+		readRes, err := tools.PerformRead(root, "script.sh", 1, 3)
+		require.NoError(t, err)
+		_, err = tools.PerformEdit(db, root, "script.sh", 2, 2, "echo edited", readRes.Hash, config.DefaultIgnoredDirs)
 		require.NoError(t, err)
 
 		info, err := os.Stat(path)
@@ -481,7 +492,9 @@ func TestWriteFileAtomicallyKeepsTheContract(t *testing.T) {
 			t.Skipf("symlinks unavailable: %v", err)
 		}
 
-		_, err := tools.PerformEdit(db, root, "link.go", 2, 2, "var a = 2", "", config.DefaultIgnoredDirs)
+		readRes, err := tools.PerformRead(root, "link.go", 1, 3)
+		require.NoError(t, err)
+		_, err = tools.PerformEdit(db, root, "link.go", 2, 2, "var a = 2", readRes.Hash, config.DefaultIgnoredDirs)
 		require.NoError(t, err)
 
 		info, err := os.Lstat(link)

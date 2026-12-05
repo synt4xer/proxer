@@ -19,15 +19,17 @@ import (
 var Version = "0.7.2"
 
 const (
-	DBFile             = ".proxer.db"
-	MaxFileSize        = 1024 * 1024 // 1 MB
-	MaxLineWidth       = 4096        // 4 KB
-	MaxReadBytes       = 64 * 1024   // 64 KB
-	DefaultMapMaxBytes = 4096        // 4 KB
-	MaxMapMaxBytes     = 16384       // 16 KB
-	TruncationMarker   = " [truncated]"
-	ChunkSize          = 60
-	OverlapSize        = 15
+	DBFile                 = ".proxer.db"
+	MaxFileSize            = 1024 * 1024 // 1 MB
+	MaxLineWidth           = 4096        // 4 KB
+	MaxReadBytes           = 64 * 1024   // 64 KB
+	MaxEditDiffBytes       = 2048        // 2 KB
+	MaxEditDiagnosticBytes = 512         // 512 B
+	DefaultMapMaxBytes     = 4096        // 4 KB
+	MaxMapMaxBytes         = 16384       // 16 KB
+	TruncationMarker       = " [truncated]"
+	ChunkSize              = 60
+	OverlapSize            = 15
 )
 
 // RootEnvVar names the environment variable consulted when no --root flag is

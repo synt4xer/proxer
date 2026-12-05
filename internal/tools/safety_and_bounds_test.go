@@ -118,6 +118,7 @@ func TestPerformEditPreflightAndPostWriteReindexFailure(t *testing.T) {
 	mainPath := filepath.Join(root, "main.go")
 	original := "package main\nfunc Original() {}\n"
 	require.NoError(t, os.WriteFile(mainPath, []byte(original), 0o644))
+	origHash := indexer.ContentHash([]byte(original))
 
 	db, err := database.Open(dbPath, database.OpenOptions{Chunking: indexer.Chunking()})
 	require.NoError(t, err)
@@ -127,7 +128,7 @@ func TestPerformEditPreflightAndPostWriteReindexFailure(t *testing.T) {
 		require.NoError(t, err)
 		defer roDB.Close()
 
-		_, err = PerformEdit(roDB, root, "main.go", 2, 2, "func Mutated() {}", "", config.DefaultIgnoredDirs)
+		_, err = PerformEdit(roDB, root, "main.go", 2, 2, "func Mutated() {}", origHash, config.DefaultIgnoredDirs)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "PROXER_DB")
 
@@ -149,7 +150,7 @@ func TestPerformEditPreflightAndPostWriteReindexFailure(t *testing.T) {
 		defer lockConn.ExecContext(context.Background(), "ROLLBACK")
 
 		start := time.Now()
-		_, err = PerformEdit(db, root, "main.go", 2, 2, "func Mutated() {}", "", config.DefaultIgnoredDirs)
+		_, err = PerformEdit(db, root, "main.go", 2, 2, "func Mutated() {}", origHash, config.DefaultIgnoredDirs)
 		elapsed := time.Since(start)
 		require.Error(t, err)
 		assert.Less(t, elapsed, 1500*time.Millisecond)
@@ -166,7 +167,7 @@ func TestPerformEditPreflightAndPostWriteReindexFailure(t *testing.T) {
 		}
 		defer func() { reindexFileContent = origReindex }()
 
-		res, err := PerformEdit(db, root, "main.go", 2, 2, "func Updated() {}", "", config.DefaultIgnoredDirs)
+		res, err := PerformEdit(db, root, "main.go", 2, 2, "func Updated() {}", origHash, config.DefaultIgnoredDirs)
 		require.NoError(t, err, "post-write reindex failure must not return exit 1")
 		assert.Equal(t, "success", res.Status)
 		assert.True(t, res.ReindexFailed)
@@ -190,7 +191,8 @@ func TestPerformEditPreflightAndPostWriteReindexFailure(t *testing.T) {
 		require.NoError(t, err)
 		defer roFileDB.Close()
 
-		_, err = PerformEdit(roFileDB, root, "main.go", 2, 2, "func Blocked() {}", "", config.DefaultIgnoredDirs)
+		afterHash := indexer.ContentHash(beforeBytes)
+		_, err = PerformEdit(roFileDB, root, "main.go", 2, 2, "func Blocked() {}", afterHash, config.DefaultIgnoredDirs)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "PROXER_DB")
 
