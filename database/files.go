@@ -19,26 +19,22 @@ type FileRecord struct {
 // Files reads the whole manifest into memory. Every delta build needs it, and
 // one row per file is small next to the chunks it describes.
 func Files(db *sqlx.DB) (map[string]FileRecord, error) {
-	type manifestRow struct {
-		Filepath string `db:"filepath"`
-		Size     int64  `db:"size"`
-		MtimeNS  int64  `db:"mtime_ns"`
-		Hash     string `db:"hash"`
-	}
-
-	var rows []manifestRow
-	if err := db.Select(&rows, "SELECT filepath, size, mtime_ns, hash FROM indexed_files"); err != nil {
+	rows, err := db.Query("SELECT filepath, size, mtime_ns, hash FROM indexed_files")
+	if err != nil {
 		return nil, fmt.Errorf("failed to read the index manifest: %w", err)
 	}
+	defer rows.Close()
 
-	manifest := make(map[string]FileRecord, len(rows))
-	for _, row := range rows {
-		manifest[row.Filepath] = FileRecord{
-			Path:    row.Filepath,
-			Size:    row.Size,
-			MTimeNS: row.MtimeNS,
-			Hash:    row.Hash,
+	manifest := make(map[string]FileRecord)
+	for rows.Next() {
+		var rec FileRecord
+		if err := rows.Scan(&rec.Path, &rec.Size, &rec.MTimeNS, &rec.Hash); err != nil {
+			return nil, fmt.Errorf("failed to read the index manifest: %w", err)
 		}
+		manifest[rec.Path] = rec
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("failed to read the index manifest: %w", err)
 	}
 	return manifest, nil
 }
