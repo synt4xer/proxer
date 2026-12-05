@@ -115,7 +115,7 @@ Baselines measured with macOS BSD `grep 2.6.0-FreeBSD`, BSD `sed`, and CPython `
 
 ---
 
-## 7. Polyglot Retrieval Evaluation Baseline (`2026-12-04`)
+## 7. Polyglot Retrieval Evaluation Baseline
 
 Reproducible CI-gated evaluation harness in `internal/tools/polyglot_eval_test.go` and `internal/tools/polyglot_bench_test.go` (`CGO_ENABLED=0`, `Apple M1`, `Go 1.27.4`).
 
@@ -174,7 +174,7 @@ CGO_ENABLED=0 go test -v -run TestPolyglotEvalBaseline ./internal/tools
 CGO_ENABLED=0 go test -run=^$ -bench=BenchmarkPolyglot -benchmem ./internal/tools
 ```
 
-## 8. Phase 5: Multi-Target Retrieval & Repo Map (`2026-12-05`)
+## 8. Multi-Target Retrieval & Repo Map
 
 Measured with a fresh `CGO_ENABLED=0` binary on the Proxer repository (`Apple M1`, `Go 1.27.4`):
 
@@ -191,4 +191,4 @@ rm -f /tmp/proxer-oss.db*
 /tmp/proxer-bench search --root "$REPO" --db /tmp/proxer-oss.db --no-refresh -k "<symbol>"
 ```
 
-**Regression gate rule:** Any ranking change (Phase 3) or parser/grammar change (Phase 4) must run `TestPolyglotEvalBaseline` and must not regress `Recall@5` or `MRR` on any language family without documented justification.
+**Regression gate rule:** Any ranking or parser/grammar change must run `TestPolyglotEvalBaseline` and must not regress `Recall@5` or `MRR` on any language family without documented justification.
