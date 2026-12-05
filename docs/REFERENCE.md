@@ -115,6 +115,28 @@ Returns:
 
 Lines >4,096 chars are capped with ` [truncated]`, and total output is capped at `64 KB` (setting `truncated: true` and `next_start`). `hash` always covers the full file on disk.
 
+### `batch-read`
+
+```bash
+proxer batch-read <<'EOF'
+[
+  {"filepath": "internal/tools/read.go", "symbol": "PerformRead"},
+  {"filepath": "internal/tools/map.go", "start_line": 1, "end_line": 40, "numbered": true}
+]
+EOF
+```
+
+- Reads an ordered JSON array of targets (`stdin`, `--targets-file <path>`, or MCP `targets`).
+- Enforces **one shared `64 KB` (`config.MaxReadBytes`) budget** across all targets, truncating cleanly on a whole-line boundary with `next_start` and listing unread targets in `omitted_targets`. Zero SQLite access.
+
+### `map`
+
+```bash
+proxer map --path internal/tools --lang go --max-bytes 4096 --max-depth 3
+```
+
+- Builds a token-budgeted polyglot repository map combining `files` discovery with `outline` top-level/exported symbols (`--max-bytes` default `4096`, ceiling `16384`), reporting `files_shown`, `files_total`, and `truncated`. Zero SQLite access.
+
 ### `edit`
 
 Line-range mode:

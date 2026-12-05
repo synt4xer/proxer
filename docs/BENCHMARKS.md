@@ -174,6 +174,14 @@ CGO_ENABLED=0 go test -v -run TestPolyglotEvalBaseline ./internal/tools
 CGO_ENABLED=0 go test -run=^$ -bench=BenchmarkPolyglot -benchmem ./internal/tools
 ```
 
+## 8. Phase 5: Multi-Target Retrieval & Repo Map (`2026-12-05`)
+
+Measured with a fresh `CGO_ENABLED=0` binary on the Proxer repository (`Apple M1`, `Go 1.27.4`):
+
+- **Polyglot Eval Gate (`TestPolyglotEvalBaseline`):** `26` queries across `13` language families — `Recall@5 = 1.0000`, `MRR = 0.9615` (improved from `0.8846`), `52,812 B` (`~13,203` est. tokens), `2.00` avg round-trips.
+- **`proxer map --max-bytes 4096`:** `3,958 B` (`~990` est. tokens) in **1** round-trip (zero SQLite access).
+- **`proxer batch-read` (5 symbols across 5 files):** `11,739 B` (`~2,935` est. tokens) in **1** round-trip vs. **5** serial `read --symbol` round-trips, enforcing one shared `64 KB` budget.
+
 Optional local real-OSS comparison (replace `REPO` with any local checkout):
 
 ```bash
