@@ -192,3 +192,15 @@ rm -f /tmp/proxer-oss.db*
 ```
 
 **Regression gate rule:** Any ranking or parser/grammar change must run `TestPolyglotEvalBaseline` and must not regress `Recall@5` or `MRR` on any language family without documented justification.
+
+---
+
+## 9. Large-Monorepo Delta Refresh (50,000 Polyglot Files)
+
+Measured on a synthetic `50,000`-file polyglot repository (`Go`, `TypeScript`, `Python`, `Rust`, `Java`) across `500` directories with root and nested `.gitignore` negations (`Apple M1`, `Go 1.27.4`, `CGO_ENABLED=0`):
+
+| Operation | Before (Single-Threaded Walk) | After (Parallel Walk + Direct Manifest Scan + Immutable `IgnoreState`) | Speedup |
+| --- | --- | --- | --- |
+| `computeDiff` no-op (`go test -bench`) | `240.4 ms/op` | `85.3 ms/op` | **`2.82×`** |
+| `proxer index` no-op (`[CLI end-to-end]`, median of 7) | `250.1 ms` | `102.1 ms` | **`2.45×`** |
+| `proxer index` cold build (`50,000` files) | `6.043 s` | — | — |
