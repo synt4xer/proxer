@@ -42,11 +42,15 @@ All commands print JSON to stdout and write errors to stderr with a non-zero exi
 | Command | Summary |
 | --- | --- |
 | `index` | Incrementally update the index (new, changed, deleted files; skips minified blobs, `.gitignore` matches, and sensitive files by default). |
-| `search -k <query> [-n 1..50] [--kind all\|code\|docs] [--no-refresh]` | Auto-refresh the index, then return up to `limit` distinct files (default `5`) ranked `code` → `test` → `docs` → `assets`. |
-| `read -f <file> [-s 1] [-e 60] [-n\|--numbered]` | Return an inclusive line range (4,096-char line cap, 64 KB response cap) plus whole-file SHA-256 `hash`. |
+| `search -k <query> [-n 1..50] [--kind all\|code\|test\|docs] [--max-per-file 1..5] [--mode fts\|literal\|regex] [-i] [--path <prefix>] [--glob <pattern>] [--lang <lang>] [--no-refresh]` | Auto-refresh the index (in `fts` mode), then return up to `limit` distinct files (default `5`) ranked `code` → `test` → `docs` → `assets`. |
+| `files [--path <prefix>] [--glob <pattern>] [--lang <lang>] [--kind all\|code\|test\|docs] [--max-depth N] [-n 1..1000]` | Discover eligible project files sorted lexicographically (default `100` paths, `32 KB` cap; zero SQLite access). |
+| `outline -f <file>` | Extract structural symbols with line ranges and `name_line`/`name_column` LSP coordinates (`64 KB` cap; zero SQLite access). |
+| `read -f <file> ([-s 1] [-e 60] \| --symbol <name>) [-n\|--numbered]` | Return an inclusive line range or symbol body (4,096-char line cap, 64 KB response cap) plus whole-file SHA-256 `hash`. |
+| `batch-read [--targets-file <path\|->]` | Read multiple file ranges or symbols under one shared `64 KB` budget (`omitted_targets` lists unread targets; zero SQLite access). |
+| `map [--path <prefix>] [--glob <pattern>] [--lang <lang>] [--max-bytes 1..16384] [--max-depth N]` | Build a token-budgeted polyglot repository map (`4 KB` default, `16 KB` ceiling; zero SQLite access). |
 | `edit -f <file> (-s <start> -e <end> --hash <sha256> \| --old <text> [--occurrence N] \| --edits <json\|-> \| --edits-file <path>) [--hash <sha256>]` | Replace a line range, exact anchor block, or multiple disjoint blocks atomically, returning `edits_applied`, a 2 KB-capped diff, and new `hash`. |
 | `status` (alias `doctor`) `[--vacuum] [--prune]` | Inspect index metadata, DB size/permissions, ignore sources, and optional maintenance (`--vacuum`, `--prune` orphaned harness DBs). |
-| `mcp` | Serve `index`, `search`, `read`, `edit`, and `status` over MCP stdio. |
+| `mcp [--tools retrieval\|full]` | Serve Proxer over MCP stdio (`retrieval` default: 8 tools; `full` or `PROXER_TOOLS=full`: adds `edit`). |
 
 ### `index`
 
@@ -60,7 +64,9 @@ Incremental by default: files matching cached size + mtime are skipped; unchange
 
 ```bash
 proxer search -k "verifySignatureToken7722"
-proxer search -k "auth session" -n 10 --kind code
+proxer search -k "auth session" -n 10 --kind code --max-per-file 2
+proxer search -k "http.StatusUnauthorized" --mode literal --path internal --lang go
+proxer search -k "func\s+New[A-Z]\w*" --mode regex --glob "**/*.go" -i
 ```
 
 Example response:
@@ -80,6 +86,8 @@ Example response:
       "line": 5,
       "snippet": "func <b>verifySignatureToken7722</b>(ctx context.Context, value string) string {",
       "match": "content",
+      "role": "definition",
+      "symbol": "verifySignatureToken7722",
       "hash": "ffa74c66..."
     }
   ]
@@ -87,14 +95,34 @@ Example response:
 ```
 
 Key behavior:
-- **Matching:** Token-prefix matching (`auth` → `AuthMiddleware`), `camelCase`/`PascalCase` tail indexing (3+ chars on code/config, so `Signature` → `verifySignatureToken7722`), `AND`-first with `OR` fallback, 5× path weight, and automatic FTS5 punctuation sanitization.
-- **Fields:** `chunk` is the 60-line window (`15`-line overlap); `line` is the matched line number when available; `match` is `path`, `content`, or `both`; `results` is always an array (`[]` when empty).
-- **Read-only / pinned queries:** Pass `--no-refresh` or set `PROXER_NO_REFRESH=1` to skip the filesystem walk (`refreshed` is omitted). If the DB is read-only on disk, `search` falls back to read-only mode and sets `"stale": true`.
+- **Modes & scoping:** Default `--mode fts` uses SQLite FTS5 with token-prefix matching (`auth` → `AuthMiddleware`), `camelCase`/`PascalCase` tail indexing (3+ chars on code/config, so `Signature` → `verifySignatureToken7722`), `AND`-first with `OR` fallback, 5× path weight, automatic FTS5 punctuation sanitization, and declared-symbol / exact-literal ranking boosts. Switch to `--mode literal` (exact substring) or `--mode regex` (RE2) with optional `-i`/`--ignore-case` for punctuation-heavy or pattern queries. Narrow any mode with `--path`, `--glob` (supports `**`), `--lang` (canonical name or alias like `go`, `ts`, `python`), `--kind` (`all|code|test|docs`), and `--max-per-file` (`1..5`, default `1`).
+- **Fields:** `chunk` is the 60-line window (`15`-line overlap); `line` is the matched line number when available; `match` is `path`, `content`, or `both`; `role` and `symbol` appear when structural hints match; `results` is always an array (`[]` when empty).
+- **Read-only / pinned queries:** Pass `--no-refresh` or set `PROXER_NO_REFRESH=1` to skip the pre-search refresh (`refreshed` is omitted). If the DB is read-only on disk, `search` falls back to read-only mode and sets `"stale": true`.
+
+### `files`
+
+```bash
+proxer files --path internal --glob "**/*.go" --lang go --kind code --max-depth 3 -n 100
+```
+
+- Discovers eligible project files under `<root>` sorted lexicographically without opening SQLite.
+- Respects `.gitignore`, built-in ignored directories, `.proxer.json`, and sensitive-file policy.
+- Bounded by `-n`/`--limit` (`1..1000`, default `100`) and a `32 KB` JSON payload cap, returning `root`, `total`, `truncated`, `ignored_dirs`, and `files`.
+
+### `outline`
+
+```bash
+proxer outline -f "internal/tools/search.go"
+```
+
+- Extracts a structural symbol outline for a single file using `go/ast`, embedded tree-sitter grammars, structured Markdown/JSON extractors, or heuristic fallback — with zero SQLite access.
+- Returns `root`, `filepath`, `language`, `total_lines`, `engine`, `approximate`, `partial_parse`, `truncated`, full-file SHA-256 `hash`, and `symbols[]` (`name`, `qualified_name`, `kind`, `signature`, `start_line`, `end_line`, plus `name_line` and `name_column` for direct LSP handoff), capped at `64 KB`.
 
 ### `read`
 
 ```bash
 proxer read -f "pkg_077/file_007722.go" -s 1 -e 10 --numbered
+proxer read -f "internal/tools/search.go" --symbol "PerformSearch" --numbered
 ```
 
 Returns:
@@ -113,7 +141,7 @@ Returns:
 }
 ```
 
-Lines >4,096 chars are capped with ` [truncated]`, and total output is capped at `64 KB` (setting `truncated: true` and `next_start`). `hash` always covers the full file on disk.
+Pass `--symbol <name>` (bare or qualified name, mutually exclusive with `-s`/`-e`) to resolve and read one symbol body via `outline` (adds `approximate`/`partial_parse` when applicable). Lines >4,096 chars are capped with ` [truncated]`, and total output is capped at `64 KB` (setting `truncated: true` and `next_start`). `hash` always covers the full file on disk. Zero SQLite access.
 
 ### `batch-read`
 
@@ -132,7 +160,7 @@ EOF
 ### `map`
 
 ```bash
-proxer map --path internal/tools --lang go --max-bytes 4096 --max-depth 3
+proxer map --path internal/tools --glob "*.go" --lang go --max-bytes 4096 --max-depth 3
 ```
 
 - Builds a token-budgeted polyglot repository map combining `files` discovery with `outline` top-level/exported symbols (`--max-bytes` default `4096`, ceiling `16384`), reporting `files_shown`, `files_total`, and `truncated`. Zero SQLite access.
@@ -196,12 +224,16 @@ Optional `<root>/.proxer.json` (strictly decoded; malformed JSON or invalid entr
 ```json
 {
   "ignored_dirs": ["third_party", "generated"],
-  "index_sensitive": false
+  "index_sensitive": false,
+  "extensions": {".templ": "code", ".wiki": "docs"},
+  "exact_names": {"Brewfile": "code"}
 }
 ```
 
 - `ignored_dirs`: Single directory names or base-name globs (e.g. `*.egg-info`) merged with `config.DefaultIgnoredDirs` and `.gitignore`.
 - `index_sensitive`: Defaults to `false` (skips `.env`, keys, certs, and secret files). Set to `true` only if you intentionally want sensitive files indexed.
+- `extensions`: Custom lowercase file extensions (starting with `.`) mapped to `"code"` or `"docs"`, merged into the built-in extension registry.
+- `exact_names`: Custom bare filenames (no path separators) mapped to `"code"` or `"docs"`, merged into the built-in exact-name registry.
 
 Environment variables:
 
@@ -211,15 +243,16 @@ Environment variables:
 | `PROXER_DB` | Explicit DB path override when `--db` is omitted |
 | `PROXER_NO_REFRESH` | Truthy value (`1`, `true`, `yes`) disables pre-search refresh |
 | `PROXER_SKILL_DIR` | Override user-level skill directory for harness DB routing |
+| `PROXER_TOOLS` | MCP tool profile fallback when `--tools` is omitted (`retrieval` default or `full`) |
 
 ---
 
 ## 5. Limitations
 
-- **Project scope:** `read` and `edit` reject paths outside `<root>`.
-- **No regex or globs:** `search` uses FTS5 token-prefix + `camelCase` tail indexing, not regex.
+- **Project scope:** `read`, `batch-read`, `outline`, and `edit` reject paths resolving outside `<root>` (including symlinks).
+- **Bounded search scope:** `search` defaults to FTS5 token-prefix + `camelCase` tail indexing, and supports bounded `--mode literal` / `--mode regex` (RE2) and `--glob` over eligible files; it caps results per query (`1..50`) and does not run unbounded repo-wide sweeps over binary or non-allowlisted files.
 - **Stat-gated refresh:** Same-size writes within the same filesystem mtime tick are skipped until another change occurs.
-- **Indexed allowlist:** Files outside `config.AllowedExtensions` / `config.AllowedExactNames` or >1 MB are not searchable (`read` and `edit` still work on them).
+- **Indexed allowlist:** Files outside `config.AllowedExtensions` / `config.AllowedExactNames` (plus any custom `.proxer.json` `extensions`/`exact_names`) or >1 MB are not searchable (`read`, `outline`, and `edit` still work on them).
 - **Existing files only:** `edit` modifies existing files; creating/deleting files is out of scope. Prefer native harness edit tools when available, and reserve Proxer's `edit` (and `--tools=full` MCP profile) for minimal harnesses without reliable native edit tools.
 - **Not a semantic analyzer:** Pair with an LSP (`gopls`, `tsserver`, `pyright`, `rust-analyzer`) for type checking, go-to-definition, find-all-references, diagnostics, and semantic rename—feeding it Proxer's `filepath:line` results.
 
