@@ -89,10 +89,10 @@ func TestServerDefaultRetrievalProfileAndPayloadBudget(t *testing.T) {
 
 	initRes := cs.InitializeResult()
 	require.NotNil(t, initRes)
-	for _, toolName := range []string{"index", "search", "files", "read", "status"} {
+	for _, toolName := range []string{"index", "search", "files", "outline", "read", "batch_read", "map", "status"} {
 		assert.Contains(t, initRes.Instructions, toolName)
 	}
-	assert.Contains(t, initRes.Instructions, "six retrieval tools")
+	assert.Contains(t, initRes.Instructions, "eight retrieval tools")
 	assert.NotContains(t, initRes.Instructions, "edit")
 
 	list, err := cs.ListTools(context.Background(), nil)
@@ -104,16 +104,18 @@ func TestServerDefaultRetrievalProfileAndPayloadBudget(t *testing.T) {
 		names = append(names, tool.Name)
 		byName[tool.Name] = tool
 	}
-	assert.ElementsMatch(t, []string{"index", "search", "files", "outline", "read", "status"}, names)
+	assert.ElementsMatch(t, []string{"index", "search", "files", "outline", "read", "batch_read", "map", "status"}, names)
 	assert.NotContains(t, byName, "edit", "default retrieval profile must omit edit")
 	assert.Contains(t, byName["search"].Description, "hashes")
 	assert.Contains(t, byName["read"].Description, "64 KB")
 	assert.Contains(t, byName["outline"].Description, "64 KB")
+	assert.Contains(t, byName["batch_read"].Description, "64 KB")
+	assert.Contains(t, byName["map"].Description, "repository map")
 	assert.Contains(t, byName["status"].Description, "metadata")
 
 	encoded, err := json.Marshal(list.Tools)
 	require.NoError(t, err)
-	assert.Less(t, len(encoded), 9500, "tightened retrieval tools/list payload should stay compact")
+	assert.Less(t, len(encoded), 13500, "tightened retrieval tools/list payload should stay compact")
 }
 
 func TestServerFullProfileExposesEditAndMetadata(t *testing.T) {
@@ -121,10 +123,10 @@ func TestServerFullProfileExposesEditAndMetadata(t *testing.T) {
 
 	initRes := cs.InitializeResult()
 	require.NotNil(t, initRes)
-	for _, toolName := range []string{"index", "search", "files", "outline", "read", "edit", "status"} {
+	for _, toolName := range []string{"index", "search", "files", "outline", "read", "batch_read", "map", "edit", "status"} {
 		assert.Contains(t, initRes.Instructions, toolName)
 	}
-	assert.Contains(t, initRes.Instructions, "seven tools")
+	assert.Contains(t, initRes.Instructions, "nine tools")
 
 	list, err := cs.ListTools(context.Background(), nil)
 	require.NoError(t, err)
@@ -135,13 +137,13 @@ func TestServerFullProfileExposesEditAndMetadata(t *testing.T) {
 		names = append(names, tool.Name)
 		byName[tool.Name] = tool
 	}
-	assert.ElementsMatch(t, []string{"index", "search", "files", "outline", "read", "edit", "status"}, names)
+	assert.ElementsMatch(t, []string{"index", "search", "files", "outline", "read", "batch_read", "map", "edit", "status"}, names)
 	assert.Contains(t, byName["edit"].Description, "old_content")
 	assert.Contains(t, byName["edit"].Description, "SHA-256")
 
 	encoded, err := json.Marshal(list.Tools)
 	require.NoError(t, err)
-	assert.Less(t, len(encoded), 11000, "tightened full tools/list payload should stay compact")
+	assert.Less(t, len(encoded), 15000, "tightened full tools/list payload should stay compact")
 }
 
 func TestServerWorkflow(t *testing.T) {
@@ -417,4 +419,35 @@ func TestServerOutlineAndReadSymbol(t *testing.T) {
 
 	missingSymRes := callTool(t, cs, "read", map[string]any{"filepath": "main.go", "symbol": "NoSuchSymbol"})
 	assert.True(t, missingSymRes.IsError)
+}
+
+func TestServerBatchReadAndMap(t *testing.T) {
+	cs, _ := newTestSessionWithProfile(t, config.ToolProfileRetrieval)
+
+	batchRes := callTool(t, cs, "batch_read", map[string]any{
+		"targets": []map[string]any{
+			{"filepath": "main.go", "symbol": "ProcessData", "numbered": true},
+			{"filepath": "main.go", "start_line": 1, "end_line": 2},
+		},
+	})
+	require.False(t, batchRes.IsError)
+	var batchOut domain.BatchReadResultJSON
+	require.NoError(t, json.Unmarshal([]byte(resultText(t, batchRes)), &batchOut))
+	assert.False(t, batchOut.Truncated)
+	require.Len(t, batchOut.Results, 2)
+	assert.Contains(t, batchOut.Results[0].Content, "func ProcessData()")
+
+	badBatch := callTool(t, cs, "batch_read", map[string]any{"targets": []map[string]any{}})
+	assert.True(t, badBatch.IsError)
+
+	mapRes := callTool(t, cs, "map", map[string]any{"max_bytes": 4096})
+	require.False(t, mapRes.IsError)
+	var mapOut domain.MapResultJSON
+	require.NoError(t, json.Unmarshal([]byte(resultText(t, mapRes)), &mapOut))
+	assert.GreaterOrEqual(t, mapOut.FilesTotal, 1)
+	assert.Equal(t, mapOut.FilesTotal, mapOut.FilesShown)
+	assert.False(t, mapOut.Truncated)
+
+	badMap := callTool(t, cs, "map", map[string]any{"max_depth": -1})
+	assert.True(t, badMap.IsError)
 }
