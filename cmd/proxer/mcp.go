@@ -19,7 +19,7 @@ func newMCPCommand(state *cliState) *cobra.Command {
 	var toolsProfile string
 	cmd := &cobra.Command{
 		Use:   "mcp",
-		Short: "Serve index, search, read, status (and optional edit) over the MCP stdio transport",
+		Short: "Serve index, search, files, outline, read, batch_read, map, status (and optional edit) over the MCP stdio transport",
 		Args:  cobra.NoArgs,
 		Annotations: map[string]string{
 			manageDBAnnotation: "true",

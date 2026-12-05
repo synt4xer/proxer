@@ -57,7 +57,7 @@ Query cost scales with posting-list length: `func` and `if` take ~146–151 ms b
 ## 5. When Other Tools Win
 
 - **Cold one-off query on an unindexed repo:** Building the initial index on 72k dense Go chunks takes `5.43 s`. If you will only run one query and never touch the repo again, a direct scanner (`rg`, `grep`, or harness `Grep`) avoids the upfront build.
-- **Regex, glob, or punctuation-heavy sweeps:** Proxer uses FTS5 token-prefix + `camelCase` tail indexing, not regex. Use `rg` or harness `Grep` for regex refactoring.
+- **Unbounded regex or non-allowlisted sweeps:** Proxer supports bounded `--mode literal` and `--mode regex` (RE2) with `--path`/`--glob`/`--lang` over indexed/eligible files, but caps results per query. Use `rg` or harness `Grep` for unbounded repo-wide regex refactoring or scanning binary/non-allowlisted files.
 - **Known rare symbol (<5 hits) when you only need `file:line`:** Raw `grep -n` outputs `120 B` vs Proxer's `519 B` JSON envelope (which includes snippet context and file `hash`).
 
 ---
@@ -178,7 +178,7 @@ CGO_ENABLED=0 go test -run=^$ -bench=BenchmarkPolyglot -benchmem ./internal/tool
 
 Measured with a fresh `CGO_ENABLED=0` binary on the Proxer repository (`Apple M1`, `Go 1.27.4`):
 
-- **Polyglot Eval Gate (`TestPolyglotEvalBaseline`):** `26` queries across `13` language families — `Recall@5 = 1.0000`, `MRR = 0.9615` (improved from `0.8846`), `52,812 B` (`~13,203` est. tokens), `2.00` avg round-trips.
+- **Polyglot Eval Gate (`TestPolyglotEvalBaseline`):** `26` queries across `13` language families — `Recall@5 = 1.0000`, `MRR = 1.0000` (improved from `0.8846` baseline; all 13 language families at `1.0000`), `53,115 B` (`~13,278` est. tokens), `2.00` avg round-trips.
 - **`proxer map --max-bytes 4096`:** `3,958 B` (`~990` est. tokens) in **1** round-trip (zero SQLite access).
 - **`proxer batch-read` (5 symbols across 5 files):** `11,739 B` (`~2,935` est. tokens) in **1** round-trip vs. **5** serial `read --symbol` round-trips, enforcing one shared `64 KB` budget.
 
