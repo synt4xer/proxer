@@ -680,7 +680,7 @@ func TestPolyglotEvalBaseline(t *testing.T) {
 		t.Logf("  category=%-12s n=%d Recall@5=%.4f MRR=%.4f", cat, len(group), cRec/float64(len(group)), cRR/float64(len(group)))
 	}
 
-	// Regression gate floors for Phases 2-6
+	// Regression gate floors
 	assert.GreaterOrEqual(t, recall5, 0.95, "overall Recall@5 regression gate")
-	assert.GreaterOrEqual(t, mrr, 0.85, "overall MRR regression gate")
+	assert.GreaterOrEqual(t, mrr, 0.95, "overall MRR regression gate")
 }

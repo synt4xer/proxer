@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"unicode"
 
 	"github.com/synt4xer/proxer/internal/config"
 	"github.com/synt4xer/proxer/internal/domain"
@@ -308,8 +309,10 @@ var (
 )
 
 const (
-	importDemoteFactor = 0.65
-	defBoostFactor     = 1.35
+	importDemoteFactor      = 0.65
+	defBoostFactor          = 1.35
+	symbolDefBoostFactor    = 1.85
+	exactLiteralBoostFactor = 2.5
 
 	roleDef    = "def"
 	roleImport = "import"
@@ -374,9 +377,32 @@ func classifyHitRole(content string, startLine, hitLine int, match string) (stri
 	return roleRef, ""
 }
 
-// applySymbolScoring adjusts negative BM25 scores in-place for code and test
-// chunks so declarations outrank import blocks before per-file deduplication.
-func (c pathClassifier) applySymbolScoring(candidates []domain.SearchResultDB, terms []string) {
+func hasNonWordRune(s string) bool {
+	for _, r := range s {
+		if !unicode.IsLetter(r) && !unicode.IsDigit(r) {
+			return true
+		}
+	}
+	return false
+}
+
+func symbolMatchesAllTerms(sym string, lowerTerms [][]rune) bool {
+	if sym == "" || len(lowerTerms) == 0 {
+		return false
+	}
+	symRunes := []rune(sym)
+	for _, term := range lowerTerms {
+		if indexRunesFold(symRunes, term) < 0 {
+			return false
+		}
+	}
+	return true
+}
+
+// applySymbolScoring adjusts negative BM25 scores in-place so production
+// declarations and literal-query matches outrank import blocks and test
+// call sites before per-file deduplication.
+func (c pathClassifier) applySymbolScoring(candidates []domain.SearchResultDB, keyword string, terms []string) {
 	if len(candidates) == 0 || len(terms) == 0 {
 		return
 	}
@@ -390,14 +416,27 @@ func (c pathClassifier) applySymbolScoring(candidates []domain.SearchResultDB, t
 		return
 	}
 
+	trimmed := strings.TrimSpace(keyword)
+	isLiteralQuery := trimmed != "" && (len(terms) > 1 || hasNonWordRune(trimmed))
+	isImportQuery := false
+	if trimmed != "" {
+		qRole, _ := classifyCodeLine(trimmed, false)
+		isImportQuery = qRole == roleImport
+	}
+
 	for i := range candidates {
 		k := c.classify(candidates[i].Filepath)
 		if k != kindCode && k != kindTest {
 			continue
 		}
+		if isLiteralQuery && strings.Contains(candidates[i].Content, trimmed) {
+			candidates[i].Score *= exactLiteralBoostFactor
+		}
+
 		matchedLines := 0
 		importLines := 0
 		hasDef := false
+		hasSymbolDef := false
 		inImportBlock := false
 		for line := range strings.SplitSeq(candidates[i].Content, "\n") {
 			role, nextBlock := classifyCodeLine(line, inImportBlock)
@@ -411,15 +450,22 @@ func (c pathClassifier) applySymbolScoring(candidates []domain.SearchResultDB, t
 				importLines++
 			case roleDef:
 				hasDef = true
+				if !hasSymbolDef && symbolMatchesAllTerms(extractSymbolFromDefLine(line), lowerTerms) {
+					hasSymbolDef = true
+				}
 			}
 		}
 		if matchedLines == 0 {
 			continue
 		}
-		if importLines*2 >= matchedLines {
+		if !isImportQuery && importLines*2 >= matchedLines {
 			candidates[i].Score *= importDemoteFactor
-		} else if hasDef {
-			candidates[i].Score *= defBoostFactor
+		} else if k == kindCode {
+			if hasSymbolDef {
+				candidates[i].Score *= symbolDefBoostFactor
+			} else if hasDef {
+				candidates[i].Score *= defBoostFactor
+			}
 		}
 	}
 

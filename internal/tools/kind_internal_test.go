@@ -209,3 +209,72 @@ func TestPathClassifierCustomRules(t *testing.T) {
 	assert.Len(t, parts[kindTest], 1)
 	assert.Len(t, parts[kindAssets], 1)
 }
+
+func TestApplySymbolScoringSymbolDefAndLiteralBoost(t *testing.T) {
+	c := pathClassifier{}
+
+	t.Run("production declared symbol outranks test and parameter-only def", func(t *testing.T) {
+		candidates := []domain.SearchResultDB{
+			{
+				Filepath: "crates/ledger/tests/settlement_test.rs",
+				Content:  "use ledger::SettlementBatcher;\nfn test_settlement_batcher() {\n\tlet mut batcher = SettlementBatcher::new(1);\n}",
+				Score:    -2.2,
+			},
+			{
+				Filepath: "crates/ledger/src/caller.rs",
+				Content:  "pub fn run(batcher: &SettlementBatcher) {}",
+				Score:    -1.2,
+			},
+			{
+				Filepath: "crates/ledger/src/settlement.rs",
+				Content:  "pub struct SettlementBatcher {\n\tpub limit: usize,\n}",
+				Score:    -1.0,
+			},
+		}
+
+		c.applySymbolScoring(candidates, "Batcher", []string{"Batcher"})
+		ordered := c.orderByKind(candidates, kindAll)
+		require.Len(t, ordered, 3)
+		assert.Equal(t, "crates/ledger/src/settlement.rs", ordered[0].Filepath)
+		assert.Equal(t, "crates/ledger/src/caller.rs", ordered[1].Filepath)
+		assert.Equal(t, "crates/ledger/tests/settlement_test.rs", ordered[2].Filepath)
+	})
+
+	t.Run("exact literal include query boosts exact line without import demotion", func(t *testing.T) {
+		candidates := []domain.SearchResultDB{
+			{
+				Filepath: "native/src/ring_buffer.hpp",
+				Content:  "#include <vector>\nclass RingBuffer {\n\tint buffer_;\n};",
+				Score:    -3.0,
+			},
+			{
+				Filepath: "native/src/ring_buffer.cpp",
+				Content:  "#include \"ring_buffer.hpp\"\nbool RingBuffer::pushFrame(int s) { return true; }",
+				Score:    -2.2,
+			},
+		}
+
+		c.applySymbolScoring(candidates, `#include "ring_buffer.hpp"`, []string{"include", "ring", "buffer", "hpp"})
+		require.Len(t, candidates, 2)
+		assert.Equal(t, "native/src/ring_buffer.cpp", candidates[0].Filepath)
+	})
+
+	t.Run("non-import query still demotes import-only matches", func(t *testing.T) {
+		candidates := []domain.SearchResultDB{
+			{
+				Filepath: "a/importer.go",
+				Content:  "import \"example.com/VerifyAccessToken\"",
+				Score:    -2.0,
+			},
+			{
+				Filepath: "b/caller.go",
+				Content:  "res := VerifyAccessToken(raw)",
+				Score:    -1.8,
+			},
+		}
+
+		c.applySymbolScoring(candidates, "VerifyAccessToken", []string{"VerifyAccessToken"})
+		require.Len(t, candidates, 2)
+		assert.Equal(t, "b/caller.go", candidates[0].Filepath)
+	})
+}
