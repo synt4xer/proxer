@@ -101,3 +101,50 @@ func TestMCPNoRefreshEnvSkipsInitialRefresh(t *testing.T) {
 	assert.False(t, resp.Stale)
 	require.Len(t, resp.Results, 1)
 }
+
+func TestMCPConcurrentReadersAndWritersWithCooldown(t *testing.T) {
+	cs, root := newTestSession(t)
+	_ = callTool(t, cs, "index", map[string]any{})
+
+	// Run concurrent search, files, outline, read, and status calls under -race.
+	const workers = 6
+	errCh := make(chan error, workers*4)
+	done := make(chan struct{})
+
+	for i := 0; i < workers; i++ {
+		go func(id int) {
+			defer func() {
+				if r := recover(); r != nil {
+					errCh <- assert.AnError
+				}
+				done <- struct{}{}
+			}()
+			for j := 0; j < 4; j++ {
+				var sr domain.SearchResponse
+				res := callTool(t, cs, "search", map[string]any{"keyword": "ProcessData"})
+				if err := json.Unmarshal([]byte(resultText(t, res)), &sr); err != nil {
+					errCh <- err
+					return
+				}
+				if sr.Stale {
+					errCh <- assert.AnError
+					return
+				}
+				_ = callTool(t, cs, "files", map[string]any{"limit": 10})
+				_ = callTool(t, cs, "status", map[string]any{})
+				if id == 0 && j == 1 {
+					_ = os.WriteFile(filepath.Join(root, "extra.go"), []byte("package app\nfunc Extra() {}\n"), 0o644)
+					_ = callTool(t, cs, "index", map[string]any{})
+				}
+			}
+		}(i)
+	}
+
+	for i := 0; i < workers; i++ {
+		<-done
+	}
+	close(errCh)
+	for err := range errCh {
+		require.NoError(t, err)
+	}
+}

@@ -194,3 +194,67 @@ func TestConcurrentEditsSameHashGuard(t *testing.T) {
 	assert.Equal(t, 1, successes, "exactly one writer may win the hash guard")
 	assert.Equal(t, writers-1, rejections, "every other writer must be rejected")
 }
+
+func TestConcurrentSearchAndWriteContention(t *testing.T) {
+	root := t.TempDir()
+	dbPath := filepath.Join(root, ".proxer.db")
+	require.NoError(t, os.WriteFile(filepath.Join(root, "main.go"), []byte("package main\n\nfunc ConcurrentTarget() {}\n"), 0o600))
+
+	writerDB, err := database.Open(dbPath, database.OpenOptions{Chunking: indexer.Chunking()})
+	require.NoError(t, err)
+	defer writerDB.Close()
+
+	_, err = indexer.IndexProjectWithOptions(writerDB, root, indexer.IndexOptions{})
+	require.NoError(t, err)
+
+	// Open a second connection to exercise cross-connection SQLite WAL contention.
+	readerDB, err := database.Open(dbPath, database.OpenOptions{Chunking: indexer.Chunking()})
+	require.NoError(t, err)
+	defer readerDB.Close()
+
+	const readers = 6
+	var wg sync.WaitGroup
+	errCh := make(chan error, readers*5+5)
+
+	for i := 0; i < readers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 5; j++ {
+				resp, serr := PerformSearch(readerDB, root, "ConcurrentTarget", SearchOptions{
+					Limit: 5,
+				})
+				if serr != nil {
+					errCh <- serr
+					return
+				}
+				if resp.Stale && resp.StaleReason != "busy" && resp.StaleReason != "readonly" {
+					errCh <- fmt.Errorf("unexpected stale reason: %q", resp.StaleReason)
+					return
+				}
+			}
+		}()
+	}
+
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for j := 0; j < 5; j++ {
+			p := filepath.Join(root, fmt.Sprintf("gen_%d.go", j))
+			if werr := os.WriteFile(p, []byte(fmt.Sprintf("package main\nfunc ConcurrentTarget%d() {}\n", j)), 0o600); werr != nil {
+				errCh <- werr
+				return
+			}
+			if _, ierr := indexer.IndexProjectWithOptions(writerDB, root, indexer.IndexOptions{}); ierr != nil {
+				errCh <- ierr
+				return
+			}
+		}
+	}()
+
+	wg.Wait()
+	close(errCh)
+	for err := range errCh {
+		require.NoError(t, err)
+	}
+}
