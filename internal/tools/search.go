@@ -219,7 +219,7 @@ func PerformSearch(db *sqlx.DB, root, keyword string, opts SearchOptions) (domai
 	window := candidateWindow(limit)
 
 	terms := searchTerms(keyword)
-	candidates, total, filteredSensitive, saturated, err := fetchCandidates(db, andQuery, orQuery, multiTerm, terms, kind, filter, limit, maxPerFile, window, opts.IndexSensitive, classifier)
+	candidates, total, filteredSensitive, saturated, err := fetchCandidates(db, keyword, andQuery, orQuery, multiTerm, terms, kind, filter, limit, maxPerFile, window, opts.IndexSensitive, classifier)
 	if err != nil {
 		return domain.SearchResponse{}, err
 	}
@@ -239,7 +239,7 @@ func PerformSearch(db *sqlx.DB, root, keyword string, opts SearchOptions) (domai
 				return domain.SearchResponse{}, err
 			}
 			hidden, _ = filterSensitiveCandidates(hidden, opts.IndexSensitive)
-			classifier.applySymbolScoring(hidden, terms)
+			classifier.applySymbolScoring(hidden, keyword, terms)
 			eligible = append(classifier.filterKind(dedupeByFile(hidden, maxPerFile), kindCode), eligible...)
 		}
 	}
@@ -316,7 +316,7 @@ func fetchWindowForFilter(window int, filter pathFilter, kind fileKind) int {
 // fetchCandidates runs AND-first for multi-term queries so co-occurring matches
 // rank first without single-token noise flooding, falling back to OR only when
 // AND returns fewer unique files than limit.
-func fetchCandidates(db *sqlx.DB, andQuery, orQuery string, multiTerm bool, terms []string, kind fileKind, filter pathFilter, limit, maxPerFile, window int, indexSensitive bool, classifier pathClassifier) ([]domain.SearchResultDB, int, int, bool, error) {
+func fetchCandidates(db *sqlx.DB, keyword, andQuery, orQuery string, multiTerm bool, terms []string, kind fileKind, filter pathFilter, limit, maxPerFile, window int, indexSensitive bool, classifier pathClassifier) ([]domain.SearchResultDB, int, int, bool, error) {
 	fetchWin := fetchWindowForFilter(window, filter, kind)
 	postFiltered := filter.hasPostFilter(kind)
 
@@ -328,7 +328,7 @@ func fetchCandidates(db *sqlx.DB, andQuery, orQuery string, multiTerm bool, term
 			filtered = classifier.filterKind(filtered, kind)
 		}
 		matchedCount := len(filtered)
-		classifier.applySymbolScoring(filtered, terms)
+		classifier.applySymbolScoring(filtered, keyword, terms)
 		ordered := classifier.orderByKind(dedupeByFile(filtered, maxPerFile), kind)
 		_ = rawCount
 		return ordered, matchedCount, sensFiltered
