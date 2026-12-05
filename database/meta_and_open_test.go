@@ -154,3 +154,44 @@ func TestMaintainAndScrubPurgedData(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 0, writes)
 }
+
+func TestOpenRejectsUnwritablePaths(t *testing.T) {
+	t.Run("read-only directory", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("root ignores directory permissions")
+		}
+		roDir := filepath.Join(t.TempDir(), "ro")
+		require.NoError(t, os.MkdirAll(roDir, 0o500))
+		t.Cleanup(func() { _ = os.Chmod(roDir, 0o700) })
+
+		_, err := database.Open(filepath.Join(roDir, "sub", "index.db"), database.OpenOptions{Chunking: window})
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "PROXER_DB")
+	})
+
+	t.Run("read-only existing database needing migration", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("root ignores file permissions")
+		}
+		dbPath := filepath.Join(t.TempDir(), "ro.db")
+		db := open(t, dbPath, window)
+		_, err := db.Exec("UPDATE meta SET value = '0' WHERE key = 'schema_version'")
+		require.NoError(t, err)
+		require.NoError(t, db.Close())
+
+		require.NoError(t, os.Chmod(dbPath, 0o400))
+		t.Cleanup(func() { _ = os.Chmod(dbPath, 0o600) })
+
+		_, err = database.Open(dbPath, database.OpenOptions{Chunking: window})
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "PROXER_DB")
+	})
+
+	t.Run("parent path is a regular file", func(t *testing.T) {
+		filePath := filepath.Join(t.TempDir(), "not-a-dir")
+		require.NoError(t, os.WriteFile(filePath, []byte("x"), 0o600))
+
+		_, err := database.Open(filepath.Join(filePath, "index.db"), database.OpenOptions{Chunking: window})
+		require.Error(t, err)
+	})
+}

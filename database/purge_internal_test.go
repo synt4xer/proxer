@@ -1,6 +1,7 @@
 package database
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
@@ -203,4 +204,45 @@ func TestChmodDBFilesTightensSidecars(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, os.FileMode(0o600), info.Mode().Perm(), "%s must be tightened", filepath.Base(p))
 	}
+}
+
+func TestOpenPurgesSensitiveRowsWhenSentinelCleared(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "purge.db")
+	db, err := Open(dbPath, OpenOptions{Chunking: Chunking{Size: 60, Overlap: 15}, IndexSensitive: true})
+	require.NoError(t, err)
+	tx, err := db.Beginx()
+	require.NoError(t, err)
+	w, err := NewWriter(tx, Chunking{Size: 60, Overlap: 15})
+	require.NoError(t, err)
+	require.NoError(t, w.StoreLines(FileRecord{Path: ".env", Size: 5, MTimeNS: 1, Hash: "h1"}, []string{"A=1"}, true))
+	require.NoError(t, setMeta(tx, metaSensitivePurge, "0"))
+	require.NoError(t, w.Close())
+	require.NoError(t, tx.Commit())
+	require.NoError(t, db.Close())
+
+	db2, err := Open(dbPath, OpenOptions{Chunking: Chunking{Size: 60, Overlap: 15}, IndexSensitive: false})
+	require.NoError(t, err)
+	defer db2.Close()
+
+	files, err := Files(db2)
+	require.NoError(t, err)
+	assert.NotContains(t, files, ".env")
+	pending, err := PurgePending(db2)
+	require.NoError(t, err)
+	assert.True(t, pending)
+}
+
+func TestCheckWritableCancelledContext(t *testing.T) {
+	db := innerDB(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	require.Error(t, CheckWritable(ctx, db))
+}
+
+func TestChmodDBFilesReportsNonNotExistError(t *testing.T) {
+	filePath := filepath.Join(t.TempDir(), "not-a-dir")
+	require.NoError(t, os.WriteFile(filePath, []byte("x"), 0o600))
+
+	require.Error(t, ChmodDBFiles(filepath.Join(filePath, "index.db")))
 }

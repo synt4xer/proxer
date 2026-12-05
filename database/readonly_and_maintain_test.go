@@ -109,3 +109,84 @@ func TestMaintainNoOpLowDiskAndChurn(t *testing.T) {
 	assert.True(t, shouldVacuum(1000, 50, 4096, 0))    // 5%, >= 64 KB
 	assert.False(t, shouldVacuum(1000, 15, 4096, 100)) // 1.5%, < 2%
 }
+
+func TestOpenReadOnlyRejectsInvalidState(t *testing.T) {
+	t.Run("missing file", func(t *testing.T) {
+		_, err := OpenReadOnly(filepath.Join(t.TempDir(), "missing.db"), Chunking{Size: 60, Overlap: 15})
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "is not readable")
+	})
+
+	t.Run("mismatched chunking", func(t *testing.T) {
+		dbPath := filepath.Join(t.TempDir(), "index.db")
+		db, err := Open(dbPath, OpenOptions{Chunking: Chunking{Size: 60, Overlap: 15}})
+		require.NoError(t, err)
+		require.NoError(t, db.Close())
+
+		_, err = OpenReadOnly(dbPath, Chunking{Size: 80, Overlap: 20})
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "does not match this binary")
+	})
+
+	t.Run("missing meta table", func(t *testing.T) {
+		dbPath := filepath.Join(t.TempDir(), "broken.db")
+		db, err := Open(dbPath, OpenOptions{Chunking: Chunking{Size: 60, Overlap: 15}})
+		require.NoError(t, err)
+		_, err = db.Exec("DROP TABLE meta")
+		require.NoError(t, err)
+		require.NoError(t, db.Close())
+
+		_, err = OpenReadOnly(dbPath, Chunking{Size: 60, Overlap: 15})
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "schema_version")
+	})
+}
+
+func TestMaintainEdgeCases(t *testing.T) {
+	t.Run("propagates missing meta table", func(t *testing.T) {
+		dbPath := filepath.Join(t.TempDir(), "maintain.db")
+		db, err := Open(dbPath, OpenOptions{Chunking: Chunking{Size: 60, Overlap: 15}})
+		require.NoError(t, err)
+		defer db.Close()
+
+		_, err = db.Exec("DROP TABLE meta")
+		require.NoError(t, err)
+
+		_, err = Maintain(db, dbPath, MaintainOptions{ForceVacuum: true})
+		require.Error(t, err)
+	})
+
+	t.Run("vacuums when PurgePending is true", func(t *testing.T) {
+		dbPath := filepath.Join(t.TempDir(), "vacuum.db")
+		db, err := Open(dbPath, OpenOptions{Chunking: Chunking{Size: 60, Overlap: 15}})
+		require.NoError(t, err)
+		defer db.Close()
+
+		tx, err := db.Beginx()
+		require.NoError(t, err)
+		require.NoError(t, setMeta(tx, metaPurgePending, "1"))
+		require.NoError(t, IncrementWritesSinceOptimize(tx))
+		require.NoError(t, tx.Commit())
+
+		res, err := Maintain(db, dbPath, MaintainOptions{})
+		require.NoError(t, err)
+		assert.True(t, res.Optimized)
+		assert.True(t, res.Vacuumed)
+		assert.False(t, res.PurgePending)
+	})
+
+	t.Run("returns warning when FTS5 optimize fails", func(t *testing.T) {
+		dbPath := filepath.Join(t.TempDir(), "ftsfail.db")
+		db, err := Open(dbPath, OpenOptions{Chunking: Chunking{Size: 60, Overlap: 15}})
+		require.NoError(t, err)
+		defer db.Close()
+
+		_, err = db.Exec("DROP TABLE chunk_search")
+		require.NoError(t, err)
+
+		res, err := Maintain(db, dbPath, MaintainOptions{ForceVacuum: true})
+		require.NoError(t, err)
+		assert.False(t, res.Optimized)
+		assert.Contains(t, res.Warning, "FTS5 optimize failed")
+	})
+}
