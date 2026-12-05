@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -29,8 +30,12 @@ func TestConcurrentEdits(t *testing.T) {
 	file1 := filepath.Join(root, "file1.go")
 	file2 := filepath.Join(root, "file2.go")
 
-	require.NoError(t, os.WriteFile(file1, []byte("package main\n\nfunc foo() {}\n"), 0600))
-	require.NoError(t, os.WriteFile(file2, []byte("package main\n\nfunc bar() {}\n"), 0600))
+	content1Init := []byte("package main\n\nfunc foo() {}\n")
+	content2Init := []byte("package main\n\nfunc bar() {}\n")
+	require.NoError(t, os.WriteFile(file1, content1Init, 0600))
+	require.NoError(t, os.WriteFile(file2, content2Init, 0600))
+	hash1 := indexer.ContentHash(content1Init)
+	hash2 := indexer.ContentHash(content2Init)
 
 	_, err = indexer.IndexProjectWithOptions(db, root, indexer.IndexOptions{})
 	require.NoError(t, err)
@@ -45,7 +50,7 @@ func TestConcurrentEdits(t *testing.T) {
 		go func(id int) {
 			defer wg.Done()
 			time.Sleep(time.Duration(id*10) * time.Millisecond)
-			res, err := PerformEdit(db, root, "file1.go", 3, 3, "func foo1() {}", "", nil)
+			res, err := PerformEdit(db, root, "file1.go", 3, 3, "func foo1() {}", hash1, nil)
 			if err != nil {
 				results <- err
 			} else if res.Status == "success" {
@@ -56,7 +61,7 @@ func TestConcurrentEdits(t *testing.T) {
 		go func(id int) {
 			defer wg.Done()
 			time.Sleep(time.Duration(id*10) * time.Millisecond)
-			res, err := PerformEdit(db, root, "file2.go", 3, 3, "func bar1() {}", "", nil)
+			res, err := PerformEdit(db, root, "file2.go", 3, 3, "func bar1() {}", hash2, nil)
 			if err != nil {
 				results <- err
 			} else if res.Status == "success" {
@@ -98,7 +103,7 @@ func TestEditRetryOnBusy(t *testing.T) {
 	defer db.Close()
 
 	testFile := filepath.Join(root, "test.go")
-	require.NoError(t, os.WriteFile(testFile, []byte("package main\n\nfunc test() {}\n"), 0600))
+	require.NoError(t, os.WriteFile(testFile, []byte("package main\n\nfunc testA() {}\nfunc testB() {}\n"), 0600))
 
 	_, err = indexer.IndexProjectWithOptions(db, root, indexer.IndexOptions{})
 	require.NoError(t, err)
@@ -107,7 +112,9 @@ func TestEditRetryOnBusy(t *testing.T) {
 	errors := make(chan error, 2)
 
 	go func() {
-		res, err := PerformEdit(db, root, "test.go", 3, 3, "func test1() {}", "", nil)
+		res, err := PerformEditWithOptions(context.Background(), db, root, "test.go", 0, 0, "func test1() {}", "", EditOptions{
+			OldContent: "func testA() {}",
+		})
 		if err != nil {
 			errors <- err
 		} else {
@@ -118,7 +125,9 @@ func TestEditRetryOnBusy(t *testing.T) {
 	time.Sleep(10 * time.Millisecond)
 
 	go func() {
-		res, err := PerformEdit(db, root, "test.go", 3, 3, "func test2() {}", "", nil)
+		res, err := PerformEditWithOptions(context.Background(), db, root, "test.go", 0, 0, "func test2() {}", "", EditOptions{
+			OldContent: "func testB() {}",
+		})
 		if err != nil {
 			errors <- err
 		} else {
@@ -143,10 +152,7 @@ func TestEditRetryOnBusy(t *testing.T) {
 
 	content, err := os.ReadFile(testFile)
 	require.NoError(t, err)
-	assert.True(t,
-		string(content) == "package main\n\nfunc test1() {}\n" ||
-			string(content) == "package main\n\nfunc test2() {}\n",
-		"file should contain one of the edits")
+	assert.Equal(t, "package main\n\nfunc test1() {}\nfunc test2() {}\n", string(content))
 }
 
 // TestConcurrentEditsSameHashGuard proves the lock makes the read-hash-write

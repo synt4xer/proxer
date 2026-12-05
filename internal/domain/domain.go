@@ -158,12 +158,27 @@ type OutlineResultJSON struct {
 	Symbols      []outline.Symbol `json:"symbols"`
 }
 
+type EditItem struct {
+	Old        string `json:"old" jsonschema:"exact text block to replace"`
+	New        string `json:"new" jsonschema:"replacement text"`
+	Occurrence int    `json:"occurrence,omitempty" jsonschema:"1-based match index (0=unique)"`
+}
+
+type EditApplied struct {
+	Index    int `json:"index" jsonschema:"0-based edit index"`
+	OldLines int `json:"old_lines" jsonschema:"replaced line count"`
+	NewLines int `json:"new_lines" jsonschema:"written line count"`
+}
+
 type EditResultJSON struct {
-	Status        string `json:"status" jsonschema:"human-readable result status"`
-	Message       string `json:"message" jsonschema:"details of the edit"`
-	Hash          string `json:"hash,omitempty" jsonschema:"new full-file SHA-256 hash after the edit"`
-	ReindexFailed bool   `json:"reindex_failed,omitempty,omitzero" jsonschema:"true when the file was written to disk but post-write reindexing failed"`
-	ReindexError  string `json:"reindex_error,omitempty" jsonschema:"error returned by post-write reindexing when reindex_failed is true"`
+	Status        string        `json:"status" jsonschema:"result status"`
+	Message       string        `json:"message" jsonschema:"edit details"`
+	Hash          string        `json:"hash,omitempty" jsonschema:"new file SHA-256 hash"`
+	EditsApplied  []EditApplied `json:"edits_applied,omitempty" jsonschema:"per-edit line counts"`
+	Diff          string        `json:"diff,omitempty" jsonschema:"unified diff (max 2 KB)"`
+	DiffTruncated bool          `json:"diff_truncated,omitempty,omitzero" jsonschema:"true if diff was capped"`
+	ReindexFailed bool          `json:"reindex_failed,omitempty,omitzero" jsonschema:"true if post-write reindex failed"`
+	ReindexError  string        `json:"reindex_error,omitempty" jsonschema:"post-write reindex error"`
 }
 
 type OrphanDatabase struct {
