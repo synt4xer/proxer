@@ -111,3 +111,33 @@ func countRows(t *testing.T, db interface {
 	require.NoError(t, db.Get(&n, query))
 	return n
 }
+
+func TestBusyTimeoutOptionAndCancelledContext(t *testing.T) {
+	t.Run("BusyTimeoutMS applies diff cleanly", func(t *testing.T) {
+		root := t.TempDir()
+		db := indexerDB(t)
+		require.NoError(t, os.WriteFile(filepath.Join(root, "a.go"), []byte("package a\nfunc Hello() {}\n"), 0o600))
+
+		res, err := IndexProjectWithOptions(db, root, IndexOptions{
+			Ctx:           context.Background(),
+			BusyTimeoutMS: 200,
+		})
+		require.NoError(t, err)
+		assert.Equal(t, 1, res.Added)
+	})
+
+	t.Run("cancelled context fails BusyTimeoutMS connection", func(t *testing.T) {
+		root := t.TempDir()
+		db := indexerDB(t)
+		require.NoError(t, os.WriteFile(filepath.Join(root, "a.go"), []byte("package a\n"), 0o600))
+
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+
+		_, err := IndexProjectWithOptions(db, root, IndexOptions{
+			Ctx:           ctx,
+			BusyTimeoutMS: 200,
+		})
+		require.Error(t, err)
+	})
+}

@@ -146,3 +146,161 @@ func TestIndexProjectWithBusyTimeoutAndMinifiedEdit(t *testing.T) {
 	require.NoError(t, db.Get(&chunks, "SELECT COUNT(*) FROM chunk_search WHERE filepath = ?", "main.go"))
 	assert.Zero(t, chunks)
 }
+
+func TestReindexFileEdgeCases(t *testing.T) {
+	t.Run("deleted file removes existing manifest row", func(t *testing.T) {
+		root := t.TempDir()
+		db := indexerDB(t)
+		file := filepath.Join(root, "gone.go")
+		require.NoError(t, os.WriteFile(file, []byte("package main\n"), 0o600))
+		require.NoError(t, ReindexFile(db, root, file, nil))
+
+		files, err := database.Files(db)
+		require.NoError(t, err)
+		require.Contains(t, files, "gone.go")
+
+		require.NoError(t, os.Remove(file))
+		require.NoError(t, ReindexFile(db, root, file, nil))
+
+		files, err = database.Files(db)
+		require.NoError(t, err)
+		assert.NotContains(t, files, "gone.go")
+	})
+
+	t.Run("ignored file is removed on reindex", func(t *testing.T) {
+		root := t.TempDir()
+		db := indexerDB(t)
+		ignoredDir := filepath.Join(root, "ignored")
+		require.NoError(t, os.MkdirAll(ignoredDir, 0o700))
+		file := filepath.Join(ignoredDir, "a.go")
+		require.NoError(t, os.WriteFile(file, []byte("package main\n"), 0o600))
+
+		require.NoError(t, ReindexFile(db, root, file, []string{"ignored"}))
+		files, err := database.Files(db)
+		require.NoError(t, err)
+		assert.NotContains(t, files, "ignored/a.go")
+	})
+
+	t.Run("non-indexable extension is removed on reindex", func(t *testing.T) {
+		root := t.TempDir()
+		db := indexerDB(t)
+		file := filepath.Join(root, "image.png")
+		require.NoError(t, os.WriteFile(file, []byte("pngdata"), 0o600))
+
+		require.NoError(t, ReindexFile(db, root, file, nil))
+		files, err := database.Files(db)
+		require.NoError(t, err)
+		assert.NotContains(t, files, "image.png")
+	})
+
+	t.Run("sensitive file is indexed when IndexSensitive is true", func(t *testing.T) {
+		root := t.TempDir()
+		db, err := database.Open(filepath.Join(t.TempDir(), "index.db"), database.OpenOptions{
+			Chunking:       Chunking(),
+			IndexSensitive: true,
+		})
+		require.NoError(t, err)
+		defer db.Close()
+
+		file := filepath.Join(root, ".env")
+		require.NoError(t, os.WriteFile(file, []byte("SECRET=val\n"), 0o600))
+
+		require.NoError(t, ReindexFileContent(db, root, file, []byte("SECRET=val\n"), nil))
+		files, err := database.Files(db)
+		require.NoError(t, err)
+		assert.NotContains(t, files, ".env")
+
+		err = ReindexFileContentWithOptions(db, root, file, []byte("SECRET=val\n"), IndexOptions{IndexSensitive: true})
+		require.NoError(t, err)
+		files, err = database.Files(db)
+		require.NoError(t, err)
+		assert.Contains(t, files, ".env")
+	})
+
+	t.Run("long-line file stores manifest without chunks", func(t *testing.T) {
+		root := t.TempDir()
+		db := indexerDB(t)
+		file := filepath.Join(root, "min.js")
+		longLine := []byte(strings.Repeat("a", config.MaxLineWidth+20))
+		require.NoError(t, os.WriteFile(file, longLine, 0o600))
+
+		require.NoError(t, ReindexFile(db, root, file, nil))
+		files, err := database.Files(db)
+		require.NoError(t, err)
+		assert.Contains(t, files, "min.js")
+
+		var count int
+		require.NoError(t, db.Get(&count, "SELECT COUNT(*) FROM index_chunks WHERE filepath = ?", "min.js"))
+		assert.Zero(t, count)
+	})
+
+	t.Run("ReindexFileContent on vanished file removes row", func(t *testing.T) {
+		root := t.TempDir()
+		db := indexerDB(t)
+		file := filepath.Join(root, "vanished.go")
+		require.NoError(t, os.WriteFile(file, []byte("package main\n"), 0o600))
+		require.NoError(t, ReindexFile(db, root, file, nil))
+		require.NoError(t, os.Remove(file))
+
+		require.NoError(t, ReindexFileContent(db, root, file, []byte("package main\n"), nil))
+		files, err := database.Files(db)
+		require.NoError(t, err)
+		assert.NotContains(t, files, "vanished.go")
+	})
+
+	t.Run("reindexFileWithContent propagates meta error", func(t *testing.T) {
+		root := t.TempDir()
+		db := indexerDB(t)
+		file := filepath.Join(root, "a.go")
+		require.NoError(t, os.WriteFile(file, []byte("package a\n"), 0o600))
+
+		_, err := db.Exec("DROP TABLE meta")
+		require.NoError(t, err)
+
+		require.Error(t, ReindexFile(db, root, file, nil))
+	})
+
+	t.Run("ReindexFile on directory returns read error", func(t *testing.T) {
+		root := t.TempDir()
+		db := indexerDB(t)
+		dir := filepath.Join(root, "subdir")
+		require.NoError(t, os.Mkdir(dir, 0o700))
+
+		err := ReindexFile(db, root, dir, nil)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "failed to read subdir")
+	})
+
+	t.Run("ReindexFile on long-line file fails if index_chunks dropped", func(t *testing.T) {
+		root := t.TempDir()
+		db := indexerDB(t)
+		file := filepath.Join(root, "min.js")
+		longLine := []byte(strings.Repeat("a", config.MaxLineWidth+20))
+		require.NoError(t, os.WriteFile(file, longLine, 0o600))
+
+		_, err := db.Exec("DROP TABLE index_chunks")
+		require.NoError(t, err)
+
+		require.Error(t, ReindexFile(db, root, file, nil))
+	})
+
+	t.Run("reindexFile propagates ResetSensitivePurge error on sensitive path", func(t *testing.T) {
+		root := t.TempDir()
+		db := indexerDB(t)
+		file := filepath.Join(root, ".env")
+		require.NoError(t, os.WriteFile(file, []byte("A=1\n"), 0o600))
+
+		tx, err := db.Beginx()
+		require.NoError(t, err)
+		defer tx.Rollback()
+		writer, err := database.NewWriter(tx, Chunking())
+		require.NoError(t, err)
+		defer writer.Close()
+
+		_, err = tx.Exec("DROP TABLE meta")
+		require.NoError(t, err)
+
+		err = reindexFile(tx, writer, root, ".env", file, []byte("A=1\n"), true, IndexOptions{IndexSensitive: true})
+		require.Error(t, err)
+	})
+}

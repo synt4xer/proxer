@@ -167,3 +167,32 @@ func TestIsReadableFile(t *testing.T) {
 	assert.False(t, IsReadableFile(filepath.Join(dir, "missing")))
 	assert.False(t, IsReadableFile(dir), "a directory is not a readable database")
 }
+
+func TestReadStatusMetaEdgeCases(t *testing.T) {
+	t.Run("invalid numbers and raw skipped json", func(t *testing.T) {
+		db := innerDB(t)
+		tx, err := db.Beginx()
+		require.NoError(t, err)
+		require.NoError(t, setMeta(tx, metaLastIgnoredDirs, "bad"))
+		require.NoError(t, setMeta(tx, metaLastSkipped, "{not-json"))
+		require.NoError(t, tx.Commit())
+
+		meta, err := ReadStatusMeta(db)
+		require.NoError(t, err)
+		assert.Zero(t, meta.LastIgnoredDirs)
+		assert.Equal(t, "{not-json", meta.LastSkippedJSON)
+	})
+
+	t.Run("missing index_chunks and indexed_files", func(t *testing.T) {
+		db := innerDB(t)
+		_, err := db.Exec("DROP TABLE index_chunks")
+		require.NoError(t, err)
+		_, err = ReadStatusMeta(db)
+		require.Error(t, err)
+
+		_, err = db.Exec("DROP TABLE indexed_files")
+		require.NoError(t, err)
+		_, err = ReadStatusMeta(db)
+		require.Error(t, err)
+	})
+}

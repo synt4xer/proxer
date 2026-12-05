@@ -410,3 +410,71 @@ func TestDeltaBuildAddedReplacesExistingChunks(t *testing.T) {
 	require.NoError(t, db.Get(&mapped, "SELECT COUNT(*) FROM index_chunks WHERE filepath = ?", "a.go"))
 	assert.Equal(t, 1, mapped)
 }
+
+func TestIndexProjectTouchedAndSensitiveDiffs(t *testing.T) {
+	t.Run("touched file updates manifest without rechunking", func(t *testing.T) {
+		root := t.TempDir()
+		db := openWorkspaceDB(t, root)
+		file := filepath.Join(root, "touch.go")
+		write(t, file, "package touch\n")
+
+		res, err := indexer.IndexProjectWithOptions(db, root, indexer.IndexOptions{})
+		require.NoError(t, err)
+		assert.Equal(t, 1, res.Added)
+
+		later := time.Now().Add(2 * time.Second)
+		require.NoError(t, os.Chtimes(file, later, later))
+
+		res, err = indexer.IndexProjectWithOptions(db, root, indexer.IndexOptions{})
+		require.NoError(t, err)
+		assert.Equal(t, 0, res.Added)
+		assert.Equal(t, 0, res.Changed)
+	})
+
+	t.Run("multiple changed and touched files sort and apply cleanly", func(t *testing.T) {
+		root := t.TempDir()
+		db := openWorkspaceDB(t, root)
+		for _, name := range []string{"a.go", "b.go", "c.go", "d.go"} {
+			write(t, filepath.Join(root, name), "package "+name[:1]+"\n")
+		}
+
+		_, err := indexer.IndexProjectWithOptions(db, root, indexer.IndexOptions{})
+		require.NoError(t, err)
+
+		write(t, filepath.Join(root, "b.go"), "package b2\n")
+		write(t, filepath.Join(root, "a.go"), "package a2\n")
+		later := time.Now().Add(3 * time.Second)
+		require.NoError(t, os.Chtimes(filepath.Join(root, "c.go"), later, later))
+		require.NoError(t, os.Chtimes(filepath.Join(root, "d.go"), later, later))
+
+		res, err := indexer.IndexProjectWithOptions(db, root, indexer.IndexOptions{})
+		require.NoError(t, err)
+		assert.Equal(t, 2, res.Changed)
+	})
+
+	t.Run("sensitive files in Added, Touched, Changed reset purge sentinel", func(t *testing.T) {
+		root := t.TempDir()
+		db, err := database.Open(filepath.Join(t.TempDir(), "index.db"), database.OpenOptions{
+			Chunking:       indexer.Chunking(),
+			IndexSensitive: true,
+		})
+		require.NoError(t, err)
+		defer db.Close()
+
+		env := filepath.Join(root, ".env")
+		write(t, env, "K=1\n")
+		res, err := indexer.IndexProjectWithOptions(db, root, indexer.IndexOptions{IndexSensitive: true})
+		require.NoError(t, err)
+		assert.Equal(t, 1, res.Added)
+
+		later := time.Now().Add(3 * time.Second)
+		require.NoError(t, os.Chtimes(env, later, later))
+		_, err = indexer.IndexProjectWithOptions(db, root, indexer.IndexOptions{IndexSensitive: true})
+		require.NoError(t, err)
+
+		write(t, env, "K=22\n")
+		res, err = indexer.IndexProjectWithOptions(db, root, indexer.IndexOptions{IndexSensitive: true})
+		require.NoError(t, err)
+		assert.Equal(t, 1, res.Changed)
+	})
+}

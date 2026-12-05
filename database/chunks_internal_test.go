@@ -185,3 +185,40 @@ func TestStoreLinesReplaceFalseKeepsOtherFiles(t *testing.T) {
 	require.NoError(t, db.Get(&files, "SELECT count(*) FROM indexed_files"))
 	assert.Equal(t, 2, files)
 }
+
+func TestBoundaryRankAndSnapChunkEnd(t *testing.T) {
+	lines := []string{"\tindented", "func Next() {}"}
+	assert.Equal(t, 1, boundaryRank(lines, 1))
+	assert.False(t, isZeroIndentBoundary(""))
+	assert.False(t, isZeroIndentBoundary("}"))
+	assert.Equal(t, 50, snapChunkEnd(make([]string, 100), 1, 50, 100, 20, 2))
+}
+
+func TestDeleteChunksMissingTable(t *testing.T) {
+	db := innerDB(t)
+	_, err := db.Exec("DROP TABLE index_chunks")
+	require.NoError(t, err)
+
+	tx, err := db.Beginx()
+	require.NoError(t, err)
+	defer tx.Rollback()
+
+	require.Error(t, DeleteChunks(tx, "a.go"))
+}
+
+func TestWriterStoreLinesDroppedSearchTable(t *testing.T) {
+	db := innerDB(t)
+	tx, err := db.Beginx()
+	require.NoError(t, err)
+	defer tx.Rollback()
+
+	w, err := NewWriter(tx, Chunking{Size: 60, Overlap: 15})
+	require.NoError(t, err)
+	defer w.Close()
+
+	_, err = tx.Exec("DROP TABLE chunk_search")
+	require.NoError(t, err)
+
+	err = w.StoreLines(FileRecord{Path: "a.go", Size: 10, MTimeNS: 1, Hash: "h"}, []string{"package a"}, false)
+	require.Error(t, err)
+}

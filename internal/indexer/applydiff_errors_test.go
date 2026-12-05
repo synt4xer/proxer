@@ -171,3 +171,65 @@ func TestComputeDiffReportsMissingRoot(t *testing.T) {
 
 	require.Error(t, err, "a missing root must not silently produce an empty index")
 }
+
+func TestApplyDiffEdgeCases(t *testing.T) {
+	t.Run("propagates meta error", func(t *testing.T) {
+		root := t.TempDir()
+		db := indexerDB(t)
+		require.NoError(t, os.WriteFile(filepath.Join(root, "a.go"), []byte("package a\n"), 0o600))
+
+		diff, err := computeDiff(db, root, IndexOptions{})
+		require.NoError(t, err)
+		require.Len(t, diff.Added, 1)
+
+		_, err = db.Exec("DROP TABLE meta")
+		require.NoError(t, err)
+
+		_, err = applyDiff(db, root, diff, IndexOptions{})
+		require.Error(t, err)
+	})
+
+	t.Run("handles ChangedFile Removed=true and errors on dropped indexed_files", func(t *testing.T) {
+		root := t.TempDir()
+		db := indexerDB(t)
+		require.NoError(t, os.WriteFile(filepath.Join(root, "a.go"), []byte("package a\n"), 0o600))
+		_, err := IndexProjectWithOptions(db, root, IndexOptions{})
+		require.NoError(t, err)
+
+		res, err := applyDiff(db, root, &Diff{
+			Changed: []ChangedFile{{Record: database.FileRecord{Path: "a.go"}, Removed: true}},
+		}, IndexOptions{})
+		require.NoError(t, err)
+		assert.Equal(t, 0, res.Changed)
+
+		files, err := database.Files(db)
+		require.NoError(t, err)
+		assert.NotContains(t, files, "a.go")
+
+		_, err = db.Exec("DROP TABLE indexed_files")
+		require.NoError(t, err)
+
+		for _, d := range []*Diff{
+			{Removed: []string{"x.go"}},
+			{Touched: []database.FileRecord{{Path: "x.go"}}},
+			{Added: []database.FileRecord{{Path: "a.go"}}},
+			{Changed: []ChangedFile{{Record: database.FileRecord{Path: "x.go"}, Removed: true}}},
+			{Changed: []ChangedFile{{Record: database.FileRecord{Path: "a.go"}, Content: []byte("package a\n")}}},
+		} {
+			_, applyErr := applyDiff(db, root, d, IndexOptions{})
+			require.Error(t, applyErr)
+		}
+	})
+
+	t.Run("SetRootPath failure on Touched-only diff", func(t *testing.T) {
+		root := t.TempDir()
+		db := indexerDB(t)
+		_, err := db.Exec("DROP TABLE meta")
+		require.NoError(t, err)
+
+		_, err = applyDiff(db, root, &Diff{
+			Touched: []database.FileRecord{{Path: "x.go", Size: 1, MTimeNS: 1, Hash: "h"}},
+		}, IndexOptions{})
+		require.Error(t, err)
+	})
+}
