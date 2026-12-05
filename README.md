@@ -77,7 +77,7 @@ Proxer is a specialist for **discovery and bounded retrieval** — it pairs with
 | `batch-read` | Fetch multiple files/ranges/symbols in one round-trip | Single shared 64 KB budget |
 | `edit` | Hash-guarded line-range, `--old` anchor, or atomic `--edits` multi-edit | Atomic temp-file rename, 2 KB diff cap, single-file reindex |
 | `index` | Build or incrementally refresh the SQLite FTS5 index | Respects `.gitignore`, skips sensitive/minified/>1 MB files |
-| `status` | Inspect index health, schema version, DB path, and file/chunk counts (`doctor` alias) | Read-only diagnostic |
+| `status` | Inspect index health, schema version, DB path, and file/chunk counts (`doctor` alias) | Read-only by default (optional `--vacuum` / `--prune`) |
 | `mcp` | Serve Proxer over MCP stdio (`--tools=retrieval` default: 8 tools; `--tools=full`: adds `edit`) | 2 s search-refresh cooldown |
 
 ---
@@ -162,7 +162,7 @@ Pick the install layout that matches your harness:
 
 ```bash
 # Latest published GitHub Release tag (check Releases for newer tags)
-VERSION=0.7.2
+VERSION=0.8.0
 OS=$(uname -s | tr '[:upper:]' '[:lower:]')
 ARCH=$(uname -m | sed -e 's/x86_64/amd64/' -e 's/aarch64/arm64/')
 
@@ -185,7 +185,7 @@ rm -rf "$tmp"
 
 ```powershell
 # Latest published GitHub Release tag (check Releases for newer tags)
-$Version = "0.7.2"
+$Version = "0.8.0"
 $Arch = if ($env:PROCESSOR_ARCHITECTURE -eq "ARM64") { "arm64" } else { "amd64" }
 $Archive = "proxer_${Version}_windows_${Arch}.zip"
 
