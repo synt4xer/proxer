@@ -89,26 +89,55 @@ func buildMatchQuery(keyword string) (string, bool) {
 	return orQuery, ok
 }
 
+func quoteFTSTerm(term string) string {
+	return `"` + strings.ReplaceAll(term, `"`, `""`) + `"*`
+}
+
+func expandFTSTerm(term string) string {
+	raw := quoteFTSTerm(term)
+	parts := database.SplitIdentifier(term)
+	if len(parts) <= 1 {
+		return raw
+	}
+	quotedParts := make([]string, 0, len(parts))
+	for _, part := range parts {
+		quotedParts = append(quotedParts, quoteFTSTerm(part))
+	}
+	return "(" + raw + " OR (" + strings.Join(quotedParts, " AND ") + "))"
+}
+
 // buildMatchQueries converts free-form agent input into valid FTS5 AND/OR
 // expressions. Every term is wrapped in double quotes so operators, parentheses,
 // and stray punctuation from natural language cannot reach the FTS5 parser as
 // syntax. Each term is also a prefix query, because agents search for fragments
 // like "auth" and expect to reach identifiers such as "AuthMiddleware".
+// CamelCase/PascalCase terms also expand via SplitIdentifier so tail-only
+// queries (e.g. "HTTPServer" matching "NewHTTPServer") resolve in FTS5.
 func buildMatchQueries(keyword string) (andQuery, orQuery string, multiTerm bool, ok bool) {
 	terms := searchTerms(keyword)
 
-	quoted := make([]string, 0, len(terms))
+	clauses := make([]string, 0, len(terms))
 	for _, term := range terms {
-		quoted = append(quoted, `"`+strings.ReplaceAll(term, `"`, `""`)+`"*`)
+		clauses = append(clauses, expandFTSTerm(term))
 	}
 
-	if len(quoted) == 0 {
+	if len(clauses) == 0 {
 		return "", "", false, false
 	}
-	if len(quoted) == 1 {
-		return quoted[0], quoted[0], false, true
+	if len(clauses) == 1 {
+		return clauses[0], clauses[0], false, true
 	}
-	return strings.Join(quoted, " AND "), strings.Join(quoted, " OR "), true, true
+	return strings.Join(clauses, " AND "), strings.Join(clauses, " OR "), true, true
+}
+
+// hasCodeOperator reports whether keyword contains syntax/operator characters
+// that FTS5 unicode61 strips (e.g. "err != nil", "x := 1", "[]byte", "pkg::Fn"),
+// where literal line matching is required for grep-equivalent precision.
+func hasCodeOperator(keyword string) bool {
+	if strings.Contains(keyword, "::") {
+		return true
+	}
+	return strings.ContainsAny(keyword, "=!<>&|+*%^~;[]{}`")
 }
 
 // SearchOptions carries what PerformSearch needs besides the query. NoRefresh
@@ -161,6 +190,9 @@ func PerformSearch(db *sqlx.DB, root, keyword string, opts SearchOptions) (domai
 	if mode != searchModeFTS {
 		return performExactSearch(root, keyword, mode, kind, filter, classifier, opts)
 	}
+	if !opts.NoRefresh && !opts.ReadOnly && hasCodeOperator(keyword) {
+		return performExactSearch(root, keyword, searchModeLiteral, kind, filter, classifier, opts)
+	}
 
 	response := domain.SearchResponse{
 		Root:           root,
@@ -211,7 +243,10 @@ func PerformSearch(db *sqlx.DB, root, keyword string, opts SearchOptions) (domai
 
 	andQuery, orQuery, multiTerm, ok := buildMatchQueries(keyword)
 	if !ok {
-		return response, nil
+		if opts.NoRefresh || opts.ReadOnly || strings.TrimSpace(keyword) == "" {
+			return response, nil
+		}
+		return fallbackLiteralSearch(root, keyword, kind, filter, classifier, opts, response)
 	}
 
 	limit := clampLimit(opts.Limit)
@@ -253,6 +288,9 @@ func PerformSearch(db *sqlx.DB, root, keyword string, opts SearchOptions) (domai
 		response.FilteredSensitive = filteredSensitive
 	}
 	response.Total = total
+	if total == 0 && filteredSensitive == 0 && !opts.NoRefresh && !opts.ReadOnly {
+		return fallbackLiteralSearch(root, keyword, kind, filter, classifier, opts, response)
+	}
 
 	// A window that was cut short may hide files, and a slice that was capped
 	// hides some it already found. Either way the caller is not seeing the
@@ -293,6 +331,19 @@ func PerformSearch(db *sqlx.DB, root, keyword string, opts SearchOptions) (domai
 	}
 
 	return response, nil
+}
+
+func fallbackLiteralSearch(root, keyword string, kind fileKind, filter pathFilter, classifier pathClassifier, opts SearchOptions, base domain.SearchResponse) (domain.SearchResponse, error) {
+	exactResp, err := performExactSearch(root, keyword, searchModeLiteral, kind, filter, classifier, opts)
+	if err != nil {
+		return domain.SearchResponse{}, err
+	}
+	exactResp.Refreshed = base.Refreshed
+	exactResp.Stale = base.Stale
+	exactResp.StaleReason = base.StaleReason
+	exactResp.IndexedAt = base.IndexedAt
+	exactResp.PurgePending = base.PurgePending
+	return exactResp, nil
 }
 
 func applyKindQuery(matchQuery string, kind fileKind, classifier pathClassifier) string {

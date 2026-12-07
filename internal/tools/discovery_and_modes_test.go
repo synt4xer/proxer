@@ -248,6 +248,62 @@ func TestExactLiteralAndRegexSearch(t *testing.T) {
 	assert.Len(t, truncRes.Results, 1)
 }
 
+func TestHybridFTSAndLiteralFallback(t *testing.T) {
+	db, root := setupDiscoveryRepo(t)
+
+	require.NoError(t, os.WriteFile(filepath.Join(root, "services", "auth", "hybrid.go"), []byte(
+		"package auth\n\nfunc NewHTTPServer() {}\n\nfunc WithAuthMiddleware() {}\n\nfunc Check(err error) error {\n\tx := 1\n\t_ = x\n\tif err != nil {\n\t\treturn err\n\t}\n\treturn nil\n}\n",
+	), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(root, "services", "auth", "other.go"), []byte(
+		"package auth\n\nfunc Ignore(err error) {\n\tif err == nil {\n\t\treturn\n\t}\n}\n",
+	), 0o644))
+
+	// 1. CamelCase/PascalCase tail query resolves in FTS5 without falling back to literal.
+	res, err := PerformSearch(db, root, "HTTPServer", SearchOptions{
+		IgnoredDirs: config.DefaultIgnoredDirs,
+	})
+	require.NoError(t, err)
+	require.Len(t, res.Results, 1)
+	assert.Equal(t, "services/auth/hybrid.go", res.Results[0].Filepath)
+	assert.Equal(t, 3, res.Results[0].Line)
+	assert.NotNil(t, res.Refreshed)
+
+	res, err = PerformSearch(db, root, "AuthMiddleware", SearchOptions{
+		IgnoredDirs: config.DefaultIgnoredDirs,
+	})
+	require.NoError(t, err)
+	require.Len(t, res.Results, 1)
+	assert.Equal(t, "services/auth/hybrid.go", res.Results[0].Filepath)
+	assert.Equal(t, 5, res.Results[0].Line)
+
+	// 2. Pure symbol/operator query auto-falls back to literal.
+	res, err = PerformSearch(db, root, ":=", SearchOptions{
+		IgnoredDirs: config.DefaultIgnoredDirs,
+	})
+	require.NoError(t, err)
+	require.Len(t, res.Results, 1)
+	assert.Equal(t, "services/auth/hybrid.go", res.Results[0].Filepath)
+	assert.Equal(t, 8, res.Results[0].Line)
+
+	// 3. Code-operator query ("err != nil") auto-falls back to literal and does not match "err == nil".
+	res, err = PerformSearch(db, root, "err != nil", SearchOptions{
+		IgnoredDirs: config.DefaultIgnoredDirs,
+	})
+	require.NoError(t, err)
+	require.Len(t, res.Results, 1)
+	assert.Equal(t, "services/auth/hybrid.go", res.Results[0].Filepath)
+	assert.Equal(t, 10, res.Results[0].Line)
+
+	// 4. Mid-word substring (0 hits in FTS5) auto-falls back to literal.
+	res, err = PerformSearch(db, root, "ddlewa", SearchOptions{
+		IgnoredDirs: config.DefaultIgnoredDirs,
+	})
+	require.NoError(t, err)
+	require.Len(t, res.Results, 1)
+	assert.Equal(t, "services/auth/hybrid.go", res.Results[0].Filepath)
+	assert.Equal(t, 5, res.Results[0].Line)
+}
+
 func TestPerformFilesDiscoveryAndBounds(t *testing.T) {
 	_, root := setupDiscoveryRepo(t)
 
