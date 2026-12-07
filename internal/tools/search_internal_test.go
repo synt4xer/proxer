@@ -78,7 +78,7 @@ func TestBuildMatchQuery(t *testing.T) {
 		{
 			name:     "single identifier",
 			keyword:  "authMiddleware",
-			expected: `"authMiddleware"*`,
+			expected: `("authMiddleware"* OR ("auth"* AND "middleware"*))`,
 			ok:       true,
 		},
 		{
@@ -151,8 +151,8 @@ func TestBuildMatchQueries(t *testing.T) {
 	andQ, orQ, multi, ok := buildMatchQueries("AuthMiddleware")
 	assert.True(t, ok)
 	assert.False(t, multi)
-	assert.Equal(t, `"AuthMiddleware"*`, andQ)
-	assert.Equal(t, `"AuthMiddleware"*`, orQ)
+	assert.Equal(t, `("AuthMiddleware"* OR ("auth"* AND "middleware"*))`, andQ)
+	assert.Equal(t, `("AuthMiddleware"* OR ("auth"* AND "middleware"*))`, orQ)
 
 	andQ, orQ, multi, ok = buildMatchQueries("auth middleware token")
 	assert.True(t, ok)
